@@ -3,11 +3,7 @@ package model
 import play.api.libs.json.Json
 
 import scala.annotation.tailrec
-import scalaz._
-import syntax.bitraverse._
-import std.option._
-import std.tuple._
-import scala.util.Random
+import scala.util.{Random, Try}
 
 /**
   * Created by greg.rubino on 10/2/15.
@@ -23,53 +19,30 @@ case class Board(gameId: String,
                  playerCount: Int,
                  bananaCards: BananaCards) {
 
-  private def prevIndex(playerId: Int, positionTuple: Option[(Int, Int)]): (Int, Int) = {
-    positionTuple.map[(Int, Int)] {
-      pos =>
-        val layerIndex = pos._1
-        val placeIndex = pos._2
-        val slideDown = layers(layerIndex)(placeIndex).getSlideDown == playerId
-        val newLayerIndex = if (slideDown) {
-          layerIndex - 1
-        } else {
-          layerIndex
-        }
-        val newPlaceIndex = if (slideDown) {
-          layers(layerIndex - 1) indexWhere (p => p.getSlideUp == playerId)
-        } else {
-          ((placeIndex - 1) + layers(layerIndex).length) % layers(layerIndex).length
-        }
-        (newLayerIndex, newPlaceIndex)
-    }.getOrElse(throw new IllegalStateException("cannot get prev index"))
+  private def entranceIndex(playerId: Int): Int = {
+    LayerGenerator.sideLength(0) * playerId
   }
 
+  /**
+    * The board is a single spiral line: layer 0 places, then layer 1 places,
+    * ... up to the summit. Every player enters at their own place on the
+    * outermost layer and everyone climbs layers at the same seam (the end of
+    * each layer's places).
+    */
   private def nextIndex(playerId: Int, positionTuple: Option[(Int, Int)]): (Int, Int) = {
-    positionTuple.map[(Int, Int)] {
-      pos =>
-        val layerIndex = pos._1
-        val placeIndex = pos._2
-        val slideUp = layers(layerIndex)(placeIndex).getSlideUp == playerId
-        val newLayerIndex = if (slideUp) {
-          layerIndex + 1
+    positionTuple match {
+      case None => (0, entranceIndex(playerId))
+      case Some((layerIndex, placeIndex)) =>
+        if (layerIndex >= 5) {
+          throw new IllegalArgumentException("there is nothing beyond the fig tree")
+        } else if (placeIndex + 1 < layers(layerIndex).length) {
+          (layerIndex, placeIndex + 1)
+        } else if (layerIndex + 1 < layers.length) {
+          (layerIndex + 1, 0)
         } else {
-          layerIndex
+          throw new IllegalArgumentException("inaccessible layer")
         }
-        val newPlaceIndex =
-          if (slideUp) {
-            if (newLayerIndex < 5) {
-              layers(layerIndex + 1) indexWhere (p => p.getSlideDown == playerId)
-            } else if (newLayerIndex == 5) {
-              0
-            } else {
-              throw new IllegalArgumentException("inaccessible layer")
-            }
-          } else if (layerIndex < 5) {
-            (placeIndex + 1) % layers(layerIndex).length
-          } else {
-            throw new IllegalArgumentException("there is nothing beyond the fig tree")
-          }
-        (newLayerIndex, newPlaceIndex)
-    }.getOrElse((1, layers.head.indexWhere(p => p.getSlideDown == playerId)))
+    }
   }
 
   private def checkWinCondition(playerId: Int): Boolean = {
@@ -120,29 +93,19 @@ case class Board(gameId: String,
     overflows.reduce((l, m) => l ++ m)
   }
 
-  private def playerLayerStart(monkey: Monkey, layerIndex: Int): Int = {
-    if (layerIndex == -1) -1
-    else {
-      layers(layerIndex).indexWhere(
-        place =>
-          place.slideDown match {
-            case Some(slide) => slide == monkey.playerId
-            case None => false
-          })
-    }
-  }
-
   @tailrec
-  private def findMovableForward(monkeys: List[Monkey], location: Option[(Int, Int)]): (Int, Int) = {
-    val tryLocation = nextIndex(monkeys.head.playerId, location)
+  private def findMovableForward(monkeys: List[Monkey], location: (Int, Int)): (Int, Int) = {
+    val layerIndex = location._1
+    val tryLocation = (layerIndex, (location._2 + 1) % layers(layerIndex).length)
     if (isMovable(monkeys, layers(tryLocation._1)(tryLocation._2))) tryLocation
-    else findMovableForward(monkeys, Some(tryLocation))
+    else findMovableForward(monkeys, tryLocation)
   }
 
   @tailrec
   private def findMovableBackward(monkeys: List[Monkey], location: (Int, Int)): (Int, Int) = {
-    val tryLocation = prevIndex(monkeys.head.playerId, Some(location))
-    if (isMovable(monkeys, layers(location._1)(location._2))) tryLocation
+    val layerIndex = location._1
+    val tryLocation = (layerIndex, (location._2 - 1 + layers(layerIndex).length) % layers(layerIndex).length)
+    if (isMovable(monkeys, layers(tryLocation._1)(tryLocation._2))) tryLocation
     else findMovableBackward(monkeys, tryLocation)
   }
 
@@ -150,12 +113,14 @@ case class Board(gameId: String,
     val endLayer = location._1 - 1
     val endPlace: Option[(Int, Int)] =
       if (endLayer >= 0) {
+        // Keep the relative position on the next level down so a stomped
+        // monkey lands where the lower layer corresponds to the place above.
         val firstTry =
           (location._2 * layers(endLayer).length) / layers(location._1).length +
             (if (location._1 < 5 && layers(location._1).length % layers(endLayer).length != 0) 1
             else 0)
         if (location._1 < 4 && !isMovable(List(monkey), layers(endLayer)(firstTry))) {
-          Some(findMovableForward(List(monkey), Some((endLayer, firstTry))))
+          Some(findMovableForward(List(monkey), (endLayer, firstTry)))
         } else if (location._2 >= 4 && !isMovable(List(monkey), layers(endLayer)(firstTry))) {
           Some(findMovableBackward(List(monkey), (endLayer, firstTry)))
         } else {
@@ -273,7 +238,7 @@ case class Board(gameId: String,
       throw new IllegalArgumentException("not enough monkeys to slide")
     }
 
-    slideDownCoord(mCoord._2, mCoord._3).bisequence[Option, Int, Int] match {
+    slideDownCoord(mCoord._2, mCoord._3) match {
       case Some(coord) =>
         if (!isMovable(monkeys, layers(coord._1)(coord._2))) {
           throw new IllegalArgumentException("illegal slide")
@@ -288,11 +253,11 @@ case class Board(gameId: String,
 
   }
 
-  def slideDownCoord(coord: (Int, Int)): (Option[Int], Option[Int]) = {
+  def slideDownCoord(coord: (Int, Int)): Option[(Int, Int)] = {
     if (coord._1 > 0) {
-      (Some(coord._1 - 1), Some((coord._2 * layers(coord._1 - 1).length) / layers(coord._1).length))
+      Some((coord._1 - 1, (coord._2 * layers(coord._1 - 1).length) / layers(coord._1).length))
     } else {
-      (None, None)
+      None
     }
   }
 
@@ -404,6 +369,103 @@ case class Board(gameId: String,
     dice.diff(move.distance)
   }
 
+  private def monkeysAt(board: Board, playerId: Int, source: Option[(Int, Int)]): List[Monkey] =
+    source match {
+      case None => board.monkeyStarts(playerId)
+      case Some((layerIndex, placeIndex)) =>
+        board.layers(layerIndex)(placeIndex).monkeys.filter(_.playerId == playerId)
+    }
+
+  private def sourcesFor(board: Board, playerId: Int): List[Option[(Int, Int)]] = {
+    val camp = if (board.monkeyStarts(playerId).nonEmpty) List(None) else List.empty
+    val onBoard = for {
+      (layer, layerIndex) <- board.layers.zipWithIndex
+      (place, placeIndex) <- layer.zipWithIndex
+      if place.monkeys.exists(_.playerId == playerId)
+    } yield Some((layerIndex, placeIndex))
+    camp ++ onBoard.toList
+  }
+
+  private def moveFrom(playerId: Int, source: Option[(Int, Int)], monkeyCount: Int, distance: List[Int]): Move =
+    Move(playerId, source.map(_._1), source.map(_._2), monkeyCount, distance)
+
+  private def stepFor(playerId: Int, move: Move): MoveStep = {
+    val source = for {
+      layerIndex <- move.layerIndex
+      placeIndex <- move.placeIndex
+    } yield (layerIndex, placeIndex)
+    val target = targetIndex(playerId, source, move.distance.sum)
+    MoveStep(
+      source = source.map { case (layerIndex, placeIndex) => PlaceRef(layerIndex, placeIndex) },
+      target = PlaceRef(target._1, target._2),
+      monkeyCount = move.monkeyCount,
+      distance = move.distance.sum,
+      die = if (move.distance.length == 1) move.distance.headOption else None)
+  }
+
+  private def validatedMoveOption(playerId: Int, moves: List[Move], dice: List[Int]): Option[MoveOption] =
+    Try(consumeDice(moves, dice)).toOption.map(_ => MoveOption(moves, moves.map(move => stepFor(playerId, move))))
+
+  /**
+   * Every legal way for `playerId` to play `dice`, derived from the same rules
+   * as `consumeDice`. Used by the move-selection interface.
+   */
+  def possibleTurnOptions(playerId: Int, dice: List[Int]): TurnOptions = {
+    val isDouble = dice.length == 2 && dice.head == dice.last
+    val allOnes = dice.nonEmpty && dice.forall(_ == 1)
+    val startingSources = sourcesFor(this, playerId)
+
+    // Non-doubles allow moving one piece by the sum; 1,1 adds "one piece 2".
+    val onePieceSum =
+      if (!isDouble || allOnes)
+        startingSources.filter(source => monkeysAt(this, playerId, source).nonEmpty)
+          .map(source => moveFrom(playerId, source, 1, dice))
+      else Nil
+
+    // Doubles allow moving a stack of two pieces by the sum of the dice.
+    val twoPieceSum =
+      if (isDouble)
+        startingSources.filter(source => monkeysAt(this, playerId, source).length >= 2)
+          .map(source => moveFrom(playerId, source, 2, dice))
+      else Nil
+
+    // Two separate one-piece moves using the individual die values, in either order.
+    val twoDecisionCandidates: List[List[Move]] =
+      if (dice.length != 2) Nil
+      else {
+        val diceOrders = List(dice, dice.reverse).distinct
+        diceOrders.flatMap {
+          case List(firstDie, secondDie) =>
+            startingSources.flatMap { firstSource =>
+              val firstMonkeys = monkeysAt(this, playerId, firstSource)
+              if (firstMonkeys.isEmpty) Nil
+              else {
+                val firstMove = moveFrom(playerId, firstSource, 1, List(firstDie))
+                val firstMonkey = firstMonkeys.head
+                Try(makeMove(firstMove)).toOption.toList.flatMap { intermediate =>
+                  sourcesFor(intermediate, playerId).flatMap { secondSource =>
+                    monkeysAt(intermediate, playerId, secondSource).headOption match {
+                      case Some(secondMonkey) if secondMonkey != firstMonkey =>
+                        List(List(firstMove, moveFrom(playerId, secondSource, 1, List(secondDie))))
+                      case _ => Nil
+                    }
+                  }
+                }
+              }
+            }
+          case _ => Nil
+        }
+      }
+
+    val candidateMoveLists = (onePieceSum ++ twoPieceSum).map(move => List(move)) ++ twoDecisionCandidates
+    val options = candidateMoveLists.distinct.flatMap(moves => validatedMoveOption(playerId, moves, dice))
+    TurnOptions(
+      dice = dice,
+      kind = if (allOnes) "doubleOnes" else if (isDouble) "double" else "normal",
+      advanceAll = allOnes,
+      options = options)
+  }
+
   def winner(): Int = {
     val winners: IndexedSeq[Boolean] =
       for {
@@ -430,8 +492,7 @@ case class Board(gameId: String,
     val moveOneOn: List[Move] =
       if (monkeyStarts(currentPlayer).length > 0) {
         if (isMovable(List(monkeyStarts(playerId).head),
-          layers(0).find(_.slideDown == Some(playerId)).getOrElse(
-            throw new IllegalStateException("couldn't find start place for monkey")))) {
+          layers(0)(entranceIndex(playerId)))) {
           List(Move(playerId, None, None, 1, List(1)))
         } else List()
       } else List()
@@ -448,7 +509,10 @@ case class Board(gameId: String,
       val target =
         targetIndex(
           moves.head.playerId,
-          (moves.head.layerIndex, moves.head.placeIndex).bisequence[Option, Int, Int],
+          for {
+            layerIndex <- moves.head.layerIndex
+            placeIndex <- moves.head.placeIndex
+          } yield (layerIndex, placeIndex),
           moves.head.distance.sum)
       val possibleMoves = if (isMovable(moves.head.playerId, moves.head.monkeyCount, layers(target._1)(target._2))) {
         moves
@@ -536,22 +600,7 @@ object LayerGenerator {
   }
 
   private def generateLayer(playerCount: Int, layerIndex: Int): Vector[Place] = {
-    (for {
-      i <- 0 until playerCount * sideLength(layerIndex)
-      place = Place(List(), getSlideUp(playerCount, layerIndex, i), getSlideDown(playerCount, layerIndex, i))
-    } yield place).toVector
-  }
-
-  private def getSlideUp(playerCount: Int, layerIndex: Int, placeIndex: Int): Option[Int] = {
-    getSlideDown(playerCount, layerIndex, placeIndex + 1)
-  }
-
-  private def getSlideDown(playerCount: Int, layerIndex: Int, placeIndex: Int): Option[Int] = {
-    if (placeIndex % sideLength(layerIndex) == 0) {
-      Option(placeIndex / sideLength(layerIndex) % playerCount)
-    } else {
-      None
-    }
+    Vector.fill(playerCount * sideLength(layerIndex))(Place(List(), None, None))
   }
 
   def sideLength(layerIndex: Int): Int = {

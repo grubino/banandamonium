@@ -1,0 +1,24 @@
+{
+  "name": "banandamonium-ui",
+  "private": true,
+  "type": "module",
+  "description": "Frontend assets for Banandamonium",
+  "scripts": {
+    "build": "node frontend/build.mjs",
+    "watch": "node frontend/build.mjs --watch",
+    "dev": "node frontend/dev.mjs",
+    "test": "node --test frontend/test/*.test.mjs"
+  },
+  "dependencies": {
+    "backbone": "1.6.1",
+    "jquery": "3.8.0",
+    "jquery-ui": "1.14.2",
+    "jquery-ui-touch-punch": "0.2.3",
+    "pixi.js": "8.24.0",
+    "underscore": "1.13.8"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "livereload": "0.10.3"
+  }
+}

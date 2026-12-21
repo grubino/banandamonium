@@ -1,4 +1,158 @@
 Banandamonium
 =============
 
-Banandamonium is a web-based board game.
+Banandamonium is a web-based board game. A Scala 3 / Play Framework backend
+serves the game state and rules over JSON; a plain JavaScript frontend
+(Backbone + PixiJS + jQuery UI, bundled with esbuild) renders the board.
+
+## Stack
+
+- Scala 3.3.9, Play Framework 3.0.12, sbt 1.13.2
+- MongoDB via the official MongoDB Scala driver (5.17)
+- Frontend: ES modules bundled with esbuild (Backbone, PixiJS, jQuery, jQuery UI)
+
+## Prerequisites
+
+- JDK 17+ (developed on Java 27; Play officially supports 11-25, so use a
+  17/21/25 LTS if you hit issues)
+- sbt (`sdk install sbt` with SDKMAN, or download from https://scala-sbt.org)
+- Node.js 24+ and npm
+- Docker + Docker Compose (for MongoDB)
+
+## Quick start (local development)
+
+    # 1. Start MongoDB
+    docker compose up -d mongo
+
+    # 2. Install frontend dependencies
+    npm install
+
+    # 3. Terminal A: Play dev server (backend auto-reload)
+    sbt run              # http://localhost:9000
+
+    # 4. Terminal B: frontend bundler + browser auto-reload
+    npm run dev
+
+`sbt run` (Play dev mode with auto-reload) needs an interactive terminal. From
+scripts/CI, use `sbt stage` and run
+`target/universal/stage/bin/banandamonium-api` instead. For a one-off build of
+the frontend bundle without the watcher, run `npm run build`.
+
+## Auto-reload while developing
+
+- **Backend**: `sbt run` runs Play in dev mode. Saving a change to Scala
+  sources, routes, templates or `application.conf` makes Play recompile and
+  reload the application on the next request (`sbt ~run` instead compiles and
+  restarts as soon as files change).
+- **Frontend**: `npm run dev` starts esbuild in watch mode (rebuilds
+  `public/javascripts/app.js` when anything under `frontend/src` changes) plus
+  a livereload server on port 35729 watching `public/`, `app/` and `conf/`.
+  In Dev mode the game page includes the livereload client, so saving a
+  frontend or backend file reloads the browser automatically.
+
+Keep both processes running: backend and frontend changes are picked up without
+manually restarting or refreshing.
+
+## Run everything in Docker
+
+    docker compose up --build
+
+The app is then at http://localhost:9000 and MongoDB at localhost:27017.
+`docker compose up -d mongo` alone is enough if you prefer running Play locally.
+
+## Creating and playing a game
+
+The `/login` and `/mainMenu` pages are still "under construction", so use the
+HTTP API to set up a game:
+
+    # 1. Create a user
+    curl -X POST http://localhost:9000/users \
+      -H 'Content-Type: application/json' \
+      -d '{"name":"alice","password":"secret"}'
+
+    # 2. Log in and capture the token
+    TOKEN=$(curl -s -X POST http://localhost:9000/users/login \
+      -H 'Content-Type: application/json' \
+      -d '{"userName":"alice","password":"secret"}' \
+      | sed -E 's/.*"token":"([^"]+)".*/\1/')
+
+    # 3. Create a board (the creator becomes seat 0)
+    curl -H "Authorization: $TOKEN" \
+      "http://localhost:9000/newBoard/demo?playerCount=2&diceCount=2&maxStack=2"
+
+    # 4. Open the game
+    #    http://localhost:9000/play/demo/0
+
+To add a second player (seat 1), create another user, log in, then:
+
+    curl -X POST -H "Authorization: $TOKEN2" http://localhost:9000/boards/demo/join
+
+which returns `{"playerId":1}`; open http://localhost:9000/play/demo/1.
+
+On the game page the current player clicks **Roll Dice**, then clicks one of
+their monkeys (on the spiral or in their camp). Legal destination spaces are
+highlighted based on the roll and the rules (sum moves, individual dice moves,
+doubles stacking, knocked-down pieces); clicking a highlighted space animates
+the move. Two-die moves are played one piece at a time (with a Cancel move
+button after the first step), and double 1s also offer an **Advance All**
+button.
+
+## API overview
+
+| Method | Path                     | Auth | Description                              |
+|--------|--------------------------|------|------------------------------------------|
+| POST   | /users                   | no   | Create a user `{name, password}`         |
+| POST   | /users/login             | no   | Log in `{userName, password}` -> `{token}` |
+| GET    | /boards                  | yes  | Boards the caller participates in        |
+| GET    | /newBoard/:id            | yes  | Create a board (playerCount, diceCount, maxStack query params) |
+| POST   | /boards/:id/join         | yes  | Join a board -> `{playerId}` (seat index)|
+| GET    | /boards/:id              | no   | All stored board states for a game       |
+| GET    | /boards/:id/:turnIndex   | no   | One board state                          |
+| GET    | /roll/:id/:playerId      | no   | Roll dice for the current player         |
+| GET    | /rolls/:id               | no   | Latest dice roll (404 when none)         |
+| GET    | /moves/:id/:playerId     | no   | Legal turn options for the current rolls |
+| POST   | /move/:id/:playerId      | no   | Submit a turn `{gameId, playerIndex, moves, bananaCards}` |
+| GET    | /play/:gameId/:playerId  | no   | Game page (playerId is the seat index)   |
+| DELETE | /boards/:id              | no   | Delete all data for a game               |
+| GET    | /healthcheck             | no   | Returns SUCCESS                          |
+
+Authentication uses the `Authorization` header, either a raw token or
+`Bearer <token>`. `/newBoard` records the creator's token as seat 0 in
+`playerTokens`, and `/boards/:id/join` appends further tokens as seats 1, 2, ...
+Roll and move are keyed by seat in the URL and intentionally unauthenticated,
+matching the original game design so the browser UI works without a login
+screen.
+
+## Tests
+
+    sbt test
+    npm test
+
+`BoardSpec` covers the game rules (including legal turn-option enumeration);
+`ApplicationSpec` exercises the controller and auth flow against in-memory
+repositories (no database required). `npm test` runs
+`frontend/test/spiral-path.test.mjs`, which checks the spiral geometry: every
+place dot lies on the drawn spiral, every one-space move follows the spiral
+curve, each player has a distinct entrance on the outermost layer, and all
+players climb layers at the shared seams.
+
+## Notes
+
+- `conf/application.conf` defaults `mongodb.uri` to
+  `mongodb://localhost:27017/banandamonium`; override with `MONGO_URL`.
+  Set `PLAY_SECRET` for the Play secret key in production (at least 32 bytes /
+  256 bits, otherwise Play refuses to start).
+- Play's CSRF filter is disabled because the API authenticates with bearer
+  tokens rather than cookies.
+- Player passwords are stored as BCrypt hashes and login tokens are kept in a
+  `tokens` array. Data created by the pre-modernization app is not compatible;
+  start from a fresh database.
+- The board is a single linear spiral path: layers 0-4 are consecutive segments
+  of the path and layer 5 is the summit. Each player enters at their own place
+  on the outermost layer (so later entrances start closer to the summit), and
+  everyone advances into the next layer at the same seam (the last place of
+  each layer). Stomped monkeys keep their relative position on the next level
+  down, scaled by the layer lengths.
+- `public/javascripts/app.js` is a build artifact (git-ignored); run
+  `npm run build` after checkout or when changing `frontend/src`.
+

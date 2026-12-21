@@ -3,19 +3,22 @@
 # ~~~~
 
 # Home page
-GET     /login                      @controllers.Banandamonium.loginView
-GET     /mainMenu                   @controllers.Banandamonium.createBoardView(playerId: Int)
-GET     /boards                     @controllers.Banandamonium.getTokenBoards
-POST    /users                      @controllers.Banandamonium.createUser
-POST    /users/login                @controllers.Banandamonium.authenticate
-POST    /move/:id/:playerId         @controllers.Banandamonium.move(id: String, playerId: Int)
-GET     /newBoard/:id               @controllers.Banandamonium.createBoard(id: String, playerCount: Int ?= 4, diceCount: Int ?= 2, maxStack: Int ?= 2)
-GET     /boards/:id/:turnIndex      @controllers.Banandamonium.getBoard(id: String, turnIndex: Int)
-GET     /boards/:id                 @controllers.Banandamonium.getBoards(id: String)
-GET     /roll/:id/:turnIndex        @controllers.Banandamonium.roll(id: String, turnIndex: Int)
-GET     /rolls/:id                  @controllers.Banandamonium.getRolls(id: String)
-GET     /play/:gameId/:playerId     @controllers.Banandamonium.index(gameId: String, playerId: Int)
-GET     /healthcheck                @controllers.Banandamonium.healthcheck
-DELETE  /boards/:id                 @controllers.Banandamonium.dropBoard(id: String)
+GET     /login                      controllers.Banandamonium.loginView
+GET     /mainMenu                   controllers.Banandamonium.createBoardView(playerId: Int)
+GET     /boards                     controllers.Banandamonium.getTokenBoards
+POST    /boards/:id/join            controllers.Banandamonium.joinBoard(id: String)
+POST    /users                      controllers.Banandamonium.createUser
+POST    /users/login                controllers.Banandamonium.authenticate
+POST    /move/:id/:playerId         controllers.Banandamonium.move(id: String, playerId: Int)
+GET     /newBoard/:id               controllers.Banandamonium.createBoard(id: String, playerCount: Int ?= 4, diceCount: Int ?= 2, maxStack: Int ?= 2)
+GET     /boards/:id/:turnIndex      controllers.Banandamonium.getBoard(id: String, turnIndex: Int)
+GET     /boards/:id                 controllers.Banandamonium.getBoards(id: String)
+GET     /roll/:id/:playerId         controllers.Banandamonium.roll(id: String, playerId: Int)
+GET     /moves/:id/:playerId        controllers.Banandamonium.getMoves(id: String, playerId: Int)
+GET     /rolls/:id                  controllers.Banandamonium.getRolls(id: String)
+GET     /play/:gameId/:playerId     controllers.Banandamonium.index(gameId: String, playerId: Int)
+GET     /healthcheck                controllers.Banandamonium.healthcheck
+DELETE  /boards/:id                 controllers.Banandamonium.dropBoard(id: String)
+
 # Map static resources from the /public folder to the /assets URL path
-GET     /assets/*file               @controllers.Assets.at(path="/public", file)
+GET     /assets/*file               controllers.Assets.at(path="/public", file)

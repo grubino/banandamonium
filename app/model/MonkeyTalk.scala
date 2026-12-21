@@ -1,6 +1,6 @@
 package model
 
-import scala.util.parsing.combinator.{RegexParsers, JavaTokenParsers}
+import scala.util.parsing.combinator.RegexParsers
 
 /**
   * Created by greg on 2/23/16.

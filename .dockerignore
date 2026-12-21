@@ -1,0 +1,15 @@
+.git
+.idea
+.vscode
+.bsp
+.bloop
+.metals
+.scala-build
+target
+project/target
+project/project
+node_modules
+logs
+tmp
+public/javascripts/app.js
+public/javascripts/app.js.map

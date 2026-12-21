@@ -4,14 +4,17 @@ version := "1.0-SNAPSHOT"
 
 lazy val root = (project in file(".")).enablePlugins(PlayScala)
 
-scalaVersion := "2.11.7"
+scalaVersion := "3.3.9"
 
-resolvers += "scalaz-bintray" at "https://dl.bintray.com/scalaz/releases"
+// Target Java 17 bytecode so builds work regardless of the JDK used to compile
+// and stay compatible with the JRE in the runtime image.
+scalacOptions ++= Seq("-release", "17")
+javacOptions ++= Seq("--release", "17")
+
 libraryDependencies ++= Seq(
-  "org.reactivemongo"     %% "play2-reactivemongo"      % "0.11.13",
-  specs2 % Test,
-  cache,
-  ws,
-  "jp.t2v"                %% "play2-auth"               % "0.14.2",
-  "org.scalaz"            %% "scalaz-core"              % "7.1.1"
+  guice,
+  "org.mongodb.scala" %% "mongo-scala-driver" % "5.17.0",
+  "org.scala-lang.modules" %% "scala-parser-combinators" % "2.5.0",
+  "at.favre.lib" % "bcrypt" % "0.10.2",
+  specs2 % Test
 )
