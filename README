@@ -3,13 +3,14 @@ Banandamonium
 
 Banandamonium is a web-based board game. A Scala 3 / Play Framework backend
 serves the game state and rules over JSON; a plain JavaScript frontend
-(Backbone + PixiJS + jQuery UI, bundled with esbuild) renders the board.
+(Backbone + PixiJS + PixiJS 3D + jQuery UI, bundled with esbuild) renders the
+spiral mountain board in 3D.
 
 ## Stack
 
 - Scala 3.3.9, Play Framework 3.0.12, sbt 1.13.2
 - MongoDB via the official MongoDB Scala driver (5.17)
-- Frontend: ES modules bundled with esbuild (Backbone, PixiJS, jQuery, jQuery UI)
+- Frontend: ES modules bundled with esbuild (Backbone, PixiJS 8, `@pixi/3d`, jQuery, jQuery UI)
 
 ## Prerequisites
 
@@ -89,13 +90,21 @@ To add a second player (seat 1), create another user, log in, then:
 
 which returns `{"playerId":1}`; open http://localhost:9000/play/demo/1.
 
-On the game page the current player clicks **Roll Dice**, then clicks one of
-their monkeys (on the spiral or in their camp). Legal destination spaces are
-highlighted based on the roll and the rules (sum moves, individual dice moves,
-doubles stacking, knocked-down pieces); clicking a highlighted space animates
-the move. Two-die moves are played one piece at a time (with a Cancel move
-button after the first step), and double 1s also offer an **Advance All**
-button.
+The board is rendered as a 3D spiral mountain: a polar heightfield terrain
+(`Geometry3D` from typed arrays), a trail ribbon, place pads, player camps and
+simple articulated monkey models built from `@pixi/3d` primitives. The camera
+is a constrained orbit view (drag to rotate, wheel to zoom).
+
+Only the player whose turn it is sees the prominent **Roll Dice** button.
+Rolling shows a 3D dice tray in the top-right that tumbles and bounces the dice
+before settling on the server's result. After rolling, click one of your
+monkeys (on the mountain or in your camp); legal destination markers are
+highlighted on the trail based on the roll and the rules (sum moves, individual
+dice moves, doubles stacking, knocked-down pieces). Selecting a destination
+previews the move and requires **Confirm Move** (or **Cancel Move**) before any
+pieces move or the server is updated. Two-die moves are staged one decision at
+a time before confirmation, and double 1s also offer an **Advance All** option
+that goes through the same confirmation step.
 
 ## API overview
 
@@ -130,11 +139,11 @@ screen.
 
 `BoardSpec` covers the game rules (including legal turn-option enumeration);
 `ApplicationSpec` exercises the controller and auth flow against in-memory
-repositories (no database required). `npm test` runs
-`frontend/test/spiral-path.test.mjs`, which checks the spiral geometry: every
-place dot lies on the drawn spiral, every one-space move follows the spiral
-curve, each player has a distinct entrance on the outermost layer, and all
-players climb layers at the shared seams.
+repositories (no database required). `npm test` runs the frontend suites:
+`spiral-path.test.mjs` (2D spiral geometry and entrances), `mountain-layout.test.mjs`
+(3D trail, stations, camps and terrain/trail geometry arrays) and
+`dice-model.test.mjs` (opposite face pairs, top-face quaternions, slerp and die
+atlas geometry).
 
 ## Notes
 

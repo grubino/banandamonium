@@ -325,21 +325,32 @@ case class Board(gameId: String,
 
   }
 
-  private def advance(playerId: Int,
-                      layerIndex: Option[Int],
-                      placeIndex: Option[Int],
-                      monkeyCount: Int,
-                      distance: Int): Board = {
-    (layerIndex, placeIndex) match {
+  /** Pick the monkeys the UI selected, in that order, then fill from the stack. */
+  private def monkeysForMove(own: List[Monkey], move: Move): List[Monkey] = {
+    val requested = move.monkeyIds.getOrElse(Nil).flatMap { id =>
+      own.find(_.monkeyId == id)
+    }.foldLeft(List.empty[Monkey]) { (acc, monkey) =>
+      if (acc.exists(_.monkeyId == monkey.monkeyId)) acc else acc :+ monkey
+    }
+    val remaining = own.filterNot(monkey =>
+      requested.exists(_.monkeyId == monkey.monkeyId))
+    (requested ++ remaining).take(move.monkeyCount)
+  }
+
+  private def advance(move: Move): Board = {
+    val playerId = move.playerId
+    val distance = move.distance.sum
+    (move.layerIndex, move.placeIndex) match {
       case (None, None) =>
         val targetPosition = targetIndex(playerId, None, distance)
         moveMonkeys(
-          monkeyStarts(playerId).take(monkeyCount),
+          monkeysForMove(monkeyStarts(playerId), move),
           None, Some(targetPosition))
-      case (Some(l: Int), Some(p: Int)) =>
+      case (Some(l), Some(p)) =>
         val targetPosition = targetIndex(playerId, Some((l, p)), distance)
+        val own = layers(l)(p).monkeys.filter(m => m.playerId == playerId)
         moveMonkeys(
-          layers(l)(p).monkeys.filter(m => m.playerId == playerId).take(monkeyCount),
+          monkeysForMove(own, move),
           Some((l, p)), Some(targetPosition))
       case _ =>
         throw new IllegalArgumentException("invalid move")
@@ -352,7 +363,7 @@ case class Board(gameId: String,
       !move.distance.forall(_ == move.distance.head))) {
       throw new IllegalStateException("illegal move")
     }
-    advance(move.playerId, move.layerIndex, move.placeIndex, move.monkeyCount, move.distance.sum)
+    advance(move)
   }
 
   private def incrementTurn(): Board = {

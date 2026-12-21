@@ -10,6 +10,7 @@
     "test": "node --test frontend/test/*.test.mjs"
   },
   "dependencies": {
+    "@pixi/3d": "0.2.1",
     "backbone": "1.6.1",
     "jquery": "3.8.0",
     "jquery-ui": "1.14.2",

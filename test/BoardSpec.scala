@@ -40,6 +40,13 @@ class BoardSpec extends Specification {
     "prevent players from moving out of turn" in {
       testBoard.consumeDice(List(Move(1, None, None, 1, List(2, 2))), List(2, 2)) must throwAn[IllegalArgumentException]
     }
+    "move the specific monkey requested in monkeyIds" in {
+      val board = testBoard.consumeDice(
+        List(Move(0, None, None, 1, List(2, 2), Some(List(15)))),
+        List(2, 2))
+      (board.layers(0)(3).monkeys.map(_.monkeyId) must equalTo(List(15))) and
+        (board.monkeyStarts.head.map(_.monkeyId) must not(contain(15)))
+    }
     "prevent moving of non existent monkeys" in {
       testBoard.consumeDice(List(Move(0, Some(0), Some(0), 1, List(2, 2))), List(2, 2)) must throwAn[IllegalArgumentException]
     }

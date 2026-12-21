@@ -11,13 +11,6 @@
       window.BANANDAMONIUM = {
         gameId: "@gameId",
         playerId: @playerId,
-        spriteSheetUrls: [
-          "@routes.Assets.at("images/locke_spritesheet.gif")",
-          "@routes.Assets.at("images/figaro_spritesheet.gif")",
-          "@routes.Assets.at("images/shadow_spritesheet.gif")",
-          "@routes.Assets.at("images/magiclady_spritesheet.gif")",
-          "@routes.Assets.at("images/sabin_spritesheet.gif")"
-        ],
         settings: {
           layerColors: ["#aa6655", "#afafaf", "#abbf44", "#23421f", "#ab8942", "#010aff", "#ababab"],
           width: window.innerWidth,
@@ -32,8 +25,9 @@
     <script src="@routes.Assets.at("javascripts/app.js")?v=@buildId" defer></script>
   </head>
   <body>
+    <div id="turn-status"></div>
     <div id="dice-box">
-      <button id="roll-dice-button"></button>
+      <button id="roll-dice-button" type="button">Roll Dice</button>
     </div>
     <div id="move-hint"></div>
     <canvas id="game-canvas"></canvas>
