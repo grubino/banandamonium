@@ -92,8 +92,13 @@ which returns `{"playerId":1}`; open http://localhost:9000/play/demo/1.
 
 The board is rendered as a 3D spiral mountain: a polar heightfield terrain
 (`Geometry3D` from typed arrays), a trail ribbon, place pads, player camps and
-simple articulated monkey models built from `@pixi/3d` primitives. The camera
-is a constrained orbit view (drag to rotate, wheel to zoom).
+rigged 3D character models (currently a rigged Poly by Google Squirrel monkey,
+CC-BY 3.0 — see `public/models/README.md` — loaded via `Assets`/`Model3D` with
+per-player tinted textures and `Idle`/`Walk` animation clips, with the PS1
+Japanese Macaque and Khronos Fox as rigged fallbacks; if no rigged model can
+be loaded the app falls back to procedural articulated monkeys built from
+`@pixi/3d` primitives). The camera is a constrained orbit view (drag to
+rotate, wheel to zoom).
 
 Only the player whose turn it is sees the prominent **Roll Dice** button.
 Rolling shows a 3D dice tray in the top-right that tumbles and bounces the dice
