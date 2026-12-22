@@ -11,6 +11,11 @@
       window.BANANDAMONIUM = {
         gameId: "@gameId",
         playerId: @playerId,
+        modelUrls: {
+          squirrel: "@routes.Assets.at("models/squirrel_monkey_rigged.glb")?v=@buildId",
+          macaque: "@routes.Assets.at("models/ps1_japanese_macaque_snow_monkey.glb")?v=@buildId",
+          fox: "@routes.Assets.at("models/fox.glb")?v=@buildId"
+        },
         settings: {
           layerColors: ["#aa6655", "#afafaf", "#abbf44", "#23421f", "#ab8942", "#010aff", "#ababab"],
           width: window.innerWidth,

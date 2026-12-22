@@ -11,6 +11,12 @@ export const MOUNTAIN_RADIUS = 10;
 export const MOUNTAIN_HEIGHT = 5.2;
 /** Flat cap radius at the top of the mountain. */
 export const SUMMIT_RADIUS = 0.55;
+/**
+ * Radius of the ring reached at the end of the fifth climbing turn. The spiral
+ * stops short of the centre so the top layer's pads wrap around the snow cap
+ * instead of collapsing onto the summit pad, then sweeps inward to the peak.
+ */
+export const SUMMIT_RING_RADIUS = 1.4;
 /** Flat ground apron around the mountain, holding the player camps. */
 export const BASE_GROUND_RADIUS = MOUNTAIN_RADIUS + 4.15;
 /** Distance of a camp centre beyond the mountain base. */
@@ -18,6 +24,8 @@ export const CAMP_OFFSET = 2.45;
 export const CAMP_ORBIT_RADIUS = MOUNTAIN_RADIUS + CAMP_OFFSET;
 export const CAMP_SLOT_RADIUS = 1.25;
 export const CAMP_GROUND_Y = 0.08;
+/** How far the camp slot pads stand proud of the camp platform. */
+export const CAMP_SLOT_LIFT = 0.01;
 export const GROUND_TOP_Y = 0;
 /** Height of the trail ribbon above the cone surface. */
 export const TRAIL_LIFT = 0.14;
@@ -64,8 +72,25 @@ export function terrainNormalAt(x, z, eps = 0.06) {
 }
 
 function radiusAtT(t) {
-  const climb = Math.min(t, SPIRAL_TURNS);
-  return MOUNTAIN_RADIUS * (1 - climb / SPIRAL_TURNS);
+  if (t <= SPIRAL_TURNS) {
+    return MOUNTAIN_RADIUS -
+      (MOUNTAIN_RADIUS - SUMMIT_RING_RADIUS) * (t / SPIRAL_TURNS);
+  }
+  const overshoot = Math.min(1, (t - SPIRAL_TURNS) / (SPIRAL_END - SPIRAL_TURNS));
+  return SUMMIT_RING_RADIUS * (1 - overshoot);
+}
+
+/**
+ * Continuous layer coordinate for a terrain radial UV coordinate: 0 at the
+ * outer base (UV v = 1), 1 at the first seam, ... 5 at the summit ring.
+ * The central cap inside SUMMIT_RING_RADIUS clamps to 5.
+ */
+export function terrainLayerCoordinateAtV(v) {
+  const ringV = SUMMIT_RING_RADIUS / MOUNTAIN_RADIUS;
+  if (v >= ringV) {
+    return ((1 - v) / (1 - ringV)) * SPIRAL_TURNS;
+  }
+  return SPIRAL_TURNS;
 }
 
 function angleAtT(t) {
@@ -82,9 +107,76 @@ function surfacePointAtT(t) {
   };
 }
 
+/** Left and right edge points of the trail ribbon at parameter t. */
+function trailEdgesAtT(t, width = TRAIL_WIDTH) {
+  const surface = surfacePointAtT(t);
+  const frame = frameAtT(t);
+  const halfWidth = width / 2;
+  const leftX = surface.x - frame.right.x * halfWidth;
+  const leftZ = surface.z - frame.right.z * halfWidth;
+  const rightX = surface.x + frame.right.x * halfWidth;
+  const rightZ = surface.z + frame.right.z * halfWidth;
+  return {
+    left: { x: leftX, y: coneHeightAtRadius(Math.hypot(leftX, leftZ)) + TRAIL_LIFT, z: leftZ },
+    right: { x: rightX, y: coneHeightAtRadius(Math.hypot(rightX, rightZ)) + TRAIL_LIFT, z: rightZ }
+  };
+}
+
+/**
+ * Centre line of the rendered trail ribbon. The height averages the two
+ * ribbon edges so it follows the mesh even where the ribbon spans a rim
+ * (the outer base and the summit cap).
+ */
 function trailPointAtT(t) {
   const surface = surfacePointAtT(t);
-  return { x: surface.x, y: surface.y + TRAIL_LIFT, z: surface.z };
+  const edges = trailEdgesAtT(t);
+  return {
+    x: surface.x,
+    y: (edges.left.y + edges.right.y) / 2,
+    z: surface.z
+  };
+}
+
+/** Upward unit normal of the trail ribbon surface at parameter t. */
+function trailNormalAtT(t) {
+  const dt = 0.002;
+  const before = trailPointAtT(Math.max(0, t - dt));
+  const after = trailPointAtT(t + dt);
+  const along = { x: after.x - before.x, y: after.y - before.y, z: after.z - before.z };
+  const edges = trailEdgesAtT(t);
+  const across = {
+    x: edges.right.x - edges.left.x,
+    y: edges.right.y - edges.left.y,
+    z: edges.right.z - edges.left.z
+  };
+  const nx = across.y * along.z - across.z * along.y;
+  const ny = across.z * along.x - across.x * along.z;
+  const nz = across.x * along.y - across.y * along.x;
+  const length = Math.hypot(nx, ny, nz);
+  if (length < 1e-9) return { x: 0, y: 1, z: 0 };
+  return { x: nx / length, y: ny / length, z: nz / length };
+}
+
+/** Unit quaternion turning +Y onto the unit `normal` by the shortest arc. */
+function quaternionFromUp(normal) {
+  const dot = Math.max(-1, Math.min(1, normal.y));
+  if (dot >= 1 - 1e-9) return { x: 0, y: 0, z: 0, w: 1 };
+  const half = Math.acos(dot) / 2;
+  const axisX = normal.z;
+  const axisZ = -normal.x;
+  const axisLength = Math.hypot(axisX, axisZ) || 1;
+  const scale = Math.sin(half) / axisLength;
+  return { x: axisX * scale, y: 0, z: axisZ * scale, w: Math.cos(half) };
+}
+
+/** Projects a horizontal frame vector onto the plane normal to `normal`. */
+function ontoPlane(vector, normal) {
+  const alongNormal = vector.x * normal.x + vector.z * normal.z;
+  const x = vector.x - normal.x * alongNormal;
+  const y = -normal.y * alongNormal;
+  const z = vector.z - normal.z * alongNormal;
+  const length = Math.hypot(x, y, z) || 1;
+  return { x: x / length, y: y / length, z: z / length };
 }
 
 function pathPointAtT(t) {
@@ -115,7 +207,8 @@ function frameAtT(t) {
 /**
  * Builds the 3D spiral mountain layout. Logical places keep the same `t`
  * parameter as the 2D board: layers 0-4 each climb one turn of a conical
- * helix, and layer 5 is the summit at the centre.
+ * helix, stopping at SUMMIT_RING_RADIUS, and layer 5 is the summit at the
+ * centre.
  */
 export function createMountainLayout({ layers, playerCount }) {
   const placeCount = layers[0].length;
@@ -129,6 +222,7 @@ export function createMountainLayout({ layers, playerCount }) {
     const t = placeT(layer, index);
     const position = pathPointAtT(t);
     const frame = frameAtT(t);
+    const surfaceNormal = trailNormalAtT(t);
     return {
       layer,
       index,
@@ -137,7 +231,9 @@ export function createMountainLayout({ layers, playerCount }) {
       tangent: frame.tangent,
       right: frame.right,
       yaw: frame.yaw,
-      normal: terrainNormalAt(position.x, position.z)
+      normal: terrainNormalAt(position.x, position.z),
+      surfaceNormal,
+      padQuaternion: quaternionFromUp(surfaceNormal)
     };
   }
 
@@ -147,10 +243,16 @@ export function createMountainLayout({ layers, playerCount }) {
     const theta = (subindex * TAU) / Math.max(1, maxStack) - Math.PI / 4;
     const cos = Math.cos(theta) * STACK_RADIUS;
     const sin = Math.sin(theta) * STACK_RADIUS;
+    const normal = info.surfaceNormal;
+    // Lay the stack circle in the tilted trail plane instead of a level plane
+    // so pieces on sloped places stand on the trail rather than sinking into
+    // the uphill side or floating over the downhill side.
+    const tangent = ontoPlane(info.tangent, normal);
+    const right = ontoPlane(info.right, normal);
     return {
-      x: info.position.x + info.right.x * cos + info.tangent.x * sin,
-      y: info.position.y + 0.01,
-      z: info.position.z + info.right.z * cos + info.tangent.z * sin
+      x: info.position.x + normal.x * 0.01 + right.x * cos + tangent.x * sin,
+      y: info.position.y + normal.y * 0.01 + right.y * cos + tangent.y * sin,
+      z: info.position.z + normal.z * 0.01 + right.z * cos + tangent.z * sin
     };
   }
 
@@ -171,7 +273,7 @@ export function createMountainLayout({ layers, playerCount }) {
     const angle = -Math.PI / 2 + (TAU * slot) / 7;
     return {
       x: center.x + CAMP_SLOT_RADIUS * Math.cos(angle),
-      y: CAMP_GROUND_Y,
+      y: CAMP_GROUND_Y + CAMP_SLOT_LIFT,
       z: center.z + CAMP_SLOT_RADIUS * Math.sin(angle)
     };
   }
@@ -283,29 +385,23 @@ export function buildTrailGeometryData({
   const normals = new Float32Array(vertexCount * 3);
   const uvs = new Float32Array(vertexCount * 2);
   const indices = new Uint32Array(samples * 6);
-  const halfWidth = width / 2;
 
   for (let i = 0; i <= samples; i++) {
     const t = (i / samples) * SPIRAL_END;
-    const center = trailPointAtT(t);
-    const frame = frameAtT(t);
-    const leftX = center.x - frame.right.x * halfWidth;
-    const leftZ = center.z - frame.right.z * halfWidth;
-    const rightX = center.x + frame.right.x * halfWidth;
-    const rightZ = center.z + frame.right.z * halfWidth;
-    const leftY = coneHeightAtRadius(Math.hypot(leftX, leftZ)) + TRAIL_LIFT;
-    const rightY = coneHeightAtRadius(Math.hypot(rightX, rightZ)) + TRAIL_LIFT;
-    const normalLeft = terrainNormalAt(leftX, leftZ);
-    const normalRight = terrainNormalAt(rightX, rightZ);
+    const edges = trailEdgesAtT(t, width);
+    const left = edges.left;
+    const right = edges.right;
+    const normalLeft = terrainNormalAt(left.x, left.z);
+    const normalRight = terrainNormalAt(right.x, right.z);
 
     const leftVertex = i * 2;
     const rightVertex = leftVertex + 1;
-    positions[leftVertex * 3] = leftX;
-    positions[leftVertex * 3 + 1] = leftY;
-    positions[leftVertex * 3 + 2] = leftZ;
-    positions[rightVertex * 3] = rightX;
-    positions[rightVertex * 3 + 1] = rightY;
-    positions[rightVertex * 3 + 2] = rightZ;
+    positions[leftVertex * 3] = left.x;
+    positions[leftVertex * 3 + 1] = left.y;
+    positions[leftVertex * 3 + 2] = left.z;
+    positions[rightVertex * 3] = right.x;
+    positions[rightVertex * 3 + 1] = right.y;
+    positions[rightVertex * 3 + 2] = right.z;
 
     normals[leftVertex * 3] = normalLeft.x;
     normals[leftVertex * 3 + 1] = normalLeft.y;

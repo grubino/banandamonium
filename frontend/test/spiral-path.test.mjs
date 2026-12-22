@@ -8,7 +8,7 @@ import {
   transitionPath
 } from '../src/board-geometry.js';
 
-const SIDE_LENGTHS = [4, 4, 3, 3, 2];
+const SIDE_LENGTHS = [4, 4, 3, 2, 1];
 
 /** Mirrors model.LayerGenerator: plain places, one linear spiral path. */
 function generateLayers(playerCount) {

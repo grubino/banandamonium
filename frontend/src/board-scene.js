@@ -16,15 +16,21 @@ import { OrbitCamera } from '@pixi/3d/extras';
 import {
   BASE_GROUND_RADIUS,
   CAMP_GROUND_Y,
+  CAMP_SLOT_LIFT,
+  MOUNTAIN_RADIUS,
+  SUMMIT_RING_RADIUS,
   WORLD_RADIUS,
   buildTerrainGeometryData,
-  buildTrailGeometryData
+  buildTrailGeometryData,
+  terrainLayerCoordinateAtV
 } from './board-layout-3d.js';
-import { createMonkeyAssets, MonkeyView } from './monkey-model.js';
+import { createProceduralMonkeyAssets, MonkeyView } from './monkey-model.js';
+import { createRiggedMonkeyAssets, RiggedMonkeyView } from './rigged-monkey-model.js';
+import { RIGGED_MONKEY_MODELS } from './monkey-model-configs.js';
 import { DiceTray } from './dice-scene.js';
 
 const TAU = Math.PI * 2;
-const BACKGROUND = 0xdce9f1;
+const BACKGROUND = 0xcfe7fa;
 
 function colorToCss(color) {
   return `#${Number(color).toString(16).padStart(6, '0')}`;
@@ -56,8 +62,74 @@ function seededRandom(seed) {
   };
 }
 
+function clampByte(value) {
+  return value < 0 ? 0 : value > 255 ? 255 : value;
+}
+
+function smoothstep(edge0, edge1, value) {
+  if (edge0 === edge1) return value < edge0 ? 0 : 1;
+  const t = Math.max(0, Math.min(1, (value - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+function hash2(ix, iy, seed) {
+  let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967295;
+}
+
+/** Value noise that wraps cleanly in X and Y so textures stay seamless. */
+function periodicNoise(x, y, periodX, periodY, seed) {
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const tx = x - x0;
+  const ty = y - y0;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+  const px0 = ((x0 % periodX) + periodX) % periodX;
+  const px1 = (px0 + 1) % periodX;
+  const py0 = ((y0 % periodY) + periodY) % periodY;
+  const py1 = (py0 + 1) % periodY;
+  const a = hash2(px0, py0, seed);
+  const b = hash2(px1, py0, seed);
+  const c = hash2(px0, py1, seed);
+  const d = hash2(px1, py1, seed);
+  const top = a + (b - a) * sx;
+  const bottom = c + (d - c) * sx;
+  return top + (bottom - top) * sy;
+}
+
+function fbm(x, y, periodX, periodY, seed, octaves = 2) {
+  let value = 0;
+  let amplitude = 0.5;
+  let norm = 0;
+  let fx = x;
+  let fy = y;
+  let px = periodX;
+  let py = periodY;
+  for (let o = 0; o < octaves; o++) {
+    value += amplitude * periodicNoise(fx, fy, px, py, seed + o * 31);
+    norm += amplitude;
+    amplitude *= 0.5;
+    fx *= 2;
+    fy *= 2;
+    px *= 2;
+    py *= 2;
+  }
+  return value / norm;
+}
+
+function mixRgb(a, b, t) {
+  return [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t
+  ];
+}
+
 function makeTerrainTexture(layerColors) {
-  const size = 512;
+  const size = 1024;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -65,59 +137,183 @@ function makeTerrainTexture(layerColors) {
   const palette = layerColors && layerColors.length >= 5
     ? layerColors
     : ['#aa6655', '#afafaf', '#abbf44', '#23421f', '#ab8942'];
-  const rock = '#8b7d69';
-
-  // UV v runs from summit (0) to base (1), so the canvas top holds layer 4.
-  const band = size / 5;
-  for (let row = 0; row < 5; row++) {
-    const layer = 4 - row;
-    const tint = mixColors(palette[layer % palette.length], rock, 0.52);
-    context.fillStyle = tint;
-    context.fillRect(0, row * band, size, band + 1);
+  const rock = parseColor('#8b7d69');
+  const layerRgb = [];
+  for (let layer = 0; layer < 5; layer++) {
+    const base = parseColor(palette[layer % palette.length]);
+    const mixed = mixRgb(
+      [base.r, base.g, base.b],
+      [rock.r, rock.g, rock.b],
+      0.42
+    );
+    // Warm storybook grade: gently lift and warm each band.
+    layerRgb.push([
+      Math.min(255, mixed[0] * 1.06 + 6),
+      Math.min(255, mixed[1] * 1.03 + 4),
+      Math.min(255, mixed[2] * 0.96 + 2)
+    ]);
   }
-  // Snow cap at the summit.
-  const snow = context.createLinearGradient(0, 0, 0, size * 0.13);
-  snow.addColorStop(0, 'rgba(250, 252, 255, 0.98)');
-  snow.addColorStop(0.55, 'rgba(245, 249, 255, 0.9)');
-  snow.addColorStop(1, 'rgba(245, 249, 255, 0)');
-  context.fillStyle = snow;
-  context.fillRect(0, 0, size, size * 0.13);
-
-  // Deterministic rock speckles and strata for a hand-modelled clay feel.
-  const random = seededRandom(20261221);
-  for (let i = 0; i < 2600; i++) {
-    const x = random() * size;
-    const y = random() * size;
-    const radius = 1 + random() * 4.5;
-    const light = random() > 0.52;
-    context.fillStyle = light
-      ? `rgba(255, 250, 235, ${0.025 + random() * 0.055})`
-      : `rgba(32, 25, 18, ${0.03 + random() * 0.07})`;
-    context.beginPath();
-    context.arc(x, y, radius, 0, TAU);
-    context.fill();
-  }
-  for (let i = 0; i < 90; i++) {
-    const y = random() * size;
-    context.strokeStyle = `rgba(35, 27, 19, ${0.035 + random() * 0.05})`;
-    context.lineWidth = 1 + random() * 2;
-    context.beginPath();
-    context.moveTo(0, y);
-    for (let x = 0; x <= size; x += 32) {
-      context.lineTo(x, y + Math.sin(x * 0.03 + i) * (2 + random() * 4));
+  const snow = [247, 250, 255];
+  const snowShade = [205, 221, 240];
+  const image = context.createImageData(size, size);
+  const data = image.data;
+  for (let y = 0; y < size; y++) {
+    const v = y / (size - 1);
+    for (let x = 0; x < size; x++) {
+      const u = x / (size - 1);
+      // UV v runs from summit (0) to base (1). Wobble keeps band borders
+      // organic while staying seamless around the mountain (periodic in u).
+      const wobble =
+        (periodicNoise(u * 6, 0.37, 6, 1, 101) - 0.5) * 0.10 +
+        (periodicNoise(u * 14, 0.61, 14, 1, 131) - 0.5) * 0.028;
+      const maxBand = terrainLayerCoordinateAtV(0) - 1e-4;
+      const band = Math.max(0, Math.min(maxBand, terrainLayerCoordinateAtV(v) + wobble));
+      const bandIndex = Math.floor(band);
+      const frac = band - bandIndex;
+      const layer = Math.min(4, bandIndex);
+      let color = layerRgb[layer];
+      if (frac < 0.11 && layer > 0) {
+        color = mixRgb(color, layerRgb[layer - 1], 1 - smoothstep(0, 0.11, frac));
+      } else if (frac > 0.89 && layer < 4) {
+        color = mixRgb(color, layerRgb[layer + 1], smoothstep(0.89, 1, frac));
+      }
+      const mottle = fbm(u * 7, v * 7, 7, 7, 211, 2);
+      const brush = periodicNoise(u * 26, v * 34, 26, 34, 307);
+      const grain = hash2(x, y, 409) - 0.5;
+      const strata = Math.sin(band * 58 + mottle * 6.5);
+      const light = 0.90 + mottle * 0.20 + (brush - 0.5) * 0.11 +
+        grain * 0.055 + strata * 0.02;
+      let r = color[0] * light;
+      let g = color[1] * light;
+      let b = color[2] * light;
+      // Soft darker crease where two layer bands meet.
+      const seam = 1 - smoothstep(0, 0.032, Math.min(frac, 1 - frac));
+      if (seam > 0) {
+        const dark = 1 - seam * 0.16;
+        r *= dark;
+        g *= dark;
+        b *= dark;
+      }
+      // Organic snow cap near the summit.
+      const snowEdge = (SUMMIT_RING_RADIUS / MOUNTAIN_RADIUS) * 0.86 +
+        (periodicNoise(u * 4, 0.23, 4, 1, 503) - 0.5) * 0.065;
+      const snowAmount = 1 - smoothstep(snowEdge - 0.025, snowEdge + 0.045, v);
+      if (snowAmount > 0) {
+        const shade = Math.max(0, Math.min(1, (0.55 - mottle) * 0.7));
+        const snowColor = mixRgb(snow, snowShade, shade);
+        const snowLight = 0.97 + brush * 0.06;
+        r = r * (1 - snowAmount) + snowColor[0] * snowLight * snowAmount;
+        g = g * (1 - snowAmount) + snowColor[1] * snowLight * snowAmount;
+        b = b * (1 - snowAmount) + snowColor[2] * snowLight * snowAmount;
+      }
+      const index = (y * size + x) * 4;
+      data[index] = clampByte(r);
+      data[index + 1] = clampByte(g);
+      data[index + 2] = clampByte(b);
+      data[index + 3] = 255;
     }
-    context.stroke();
   }
-  for (let layer = 1; layer < 5; layer++) {
-    const y = layer * band;
-    context.strokeStyle = 'rgba(28, 23, 18, 0.22)';
-    context.lineWidth = 3;
-    context.beginPath();
-    context.moveTo(0, y);
-    context.lineTo(size, y);
-    context.stroke();
-  }
+  context.putImageData(image, 0, 0);
+  return new Texture({
+    source: new CanvasSource({ resource: canvas, autoGenerateMipmaps: true })
+  });
+}
 
+function makeTrailTexture() {
+  const width = 256;
+  const height = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  const image = context.createImageData(width, height);
+  const data = image.data;
+  const base = parseColor('#f0e4c6');
+  const warm = parseColor('#d8c199');
+  const edge = parseColor('#b69b73');
+  const light = parseColor('#fff8e6');
+  for (let y = 0; y < height; y++) {
+    const v = y / (height - 1);
+    for (let x = 0; x < width; x++) {
+      const u = x / (width - 1);
+      const mottle = fbm(u * 5, v * 18, 5, 18, 601, 2);
+      const grain = periodicNoise(u * 32, v * 96, 32, 96, 617);
+      let color = mixRgb(
+        [base.r, base.g, base.b],
+        [warm.r, warm.g, warm.b],
+        Math.max(0, (mottle - 0.32) * 0.85)
+      );
+      const ridge = Math.sin(v * Math.PI * 2 * 26 + mottle * 4) * 0.5 + 0.5;
+      color = mixRgb(
+        color,
+        [light.r, light.g, light.b],
+        ridge * 0.055 + Math.max(0, grain - 0.5) * 0.10
+      );
+      const edgeDist = Math.min(u, 1 - u);
+      const edgeAmount = 1 - smoothstep(0, 0.18, edgeDist);
+      color = mixRgb(
+        color,
+        [edge.r, edge.g, edge.b],
+        edgeAmount * (0.36 + (mottle - 0.5) * 0.18)
+      );
+      const shade = 0.97 + (grain - 0.5) * 0.06;
+      const index = (y * width + x) * 4;
+      data[index] = clampByte(color[0] * shade);
+      data[index + 1] = clampByte(color[1] * shade);
+      data[index + 2] = clampByte(color[2] * shade);
+      data[index + 3] = 255;
+    }
+  }
+  context.putImageData(image, 0, 0);
+  return new Texture({
+    source: new CanvasSource({ resource: canvas, autoGenerateMipmaps: true })
+  });
+}
+
+function makeGroundTexture() {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext('2d');
+  const image = context.createImageData(size, size);
+  const data = image.data;
+  const base = parseColor('#84966c');
+  const sunny = parseColor('#9ca97a');
+  const shaded = parseColor('#6e8160');
+  const dirt = parseColor('#96886c');
+  for (let y = 0; y < size; y++) {
+    const v = y / (size - 1);
+    for (let x = 0; x < size; x++) {
+      const u = x / (size - 1);
+      const broad = fbm(u * 4, v * 4, 4, 4, 701, 2);
+      const fine = periodicNoise(u * 18, v * 18, 18, 18, 733);
+      const speck = hash2(x, y, 751);
+      let color = mixRgb(
+        [base.r, base.g, base.b],
+        [sunny.r, sunny.g, sunny.b],
+        Math.max(0, (broad - 0.44) * 1.35)
+      );
+      color = mixRgb(
+        color,
+        [shaded.r, shaded.g, shaded.b],
+        Math.max(0, (0.48 - broad) * 1.25)
+      );
+      const dirtNoise = fbm(u * 3 + 11, v * 3 + 7, 3, 3, 769, 2);
+      color = mixRgb(
+        color,
+        [dirt.r, dirt.g, dirt.b],
+        Math.max(0, (dirtNoise - 0.57) * 1.2) * 0.55
+      );
+      const shade = 0.94 + (fine - 0.5) * 0.13 + (speck - 0.5) * 0.06;
+      const index = (y * size + x) * 4;
+      data[index] = clampByte(color[0] * shade);
+      data[index + 1] = clampByte(color[1] * shade);
+      data[index + 2] = clampByte(color[2] * shade);
+      data[index + 3] = 255;
+    }
+  }
+  context.putImageData(image, 0, 0);
   return new Texture({
     source: new CanvasSource({ resource: canvas, autoGenerateMipmaps: true })
   });
@@ -204,12 +400,13 @@ function buildPreviewRibbonData(points, width = 0.2) {
 }
 
 export class BoardScene {
-  constructor({ settings, layout, playerColors, playerId, maxStack }) {
+  constructor({ settings, layout, playerColors, playerId, maxStack, modelUrls }) {
     this.settings = settings;
     this.layout = layout;
     this.playerColors = playerColors;
     this.playerId = playerId;
     this.maxStack = maxStack;
+    this.modelUrls = modelUrls || {};
     this.onPieceTap = null;
     this.onUpdate = null;
     this.monkeys = [];
@@ -238,14 +435,22 @@ export class BoardScene {
       height,
       autoResize: true,
       background: BACKGROUND,
+      shadowQuality: 'medium',
+      shadowFilter: 'pcf',
+      toneMapping: 'aces',
+      exposure: 1.06,
+      fog: { type: 'linear', color: BACKGROUND, near: 34, far: 112 },
       environment: {
-        skyColor: 0xf2f8ff,
-        groundColor: 0x6d604c,
-        intensity: 0.95
+        skyColor: 0xf8fbff,
+        groundColor: 0x8a7457,
+        intensity: 1.0
       }
     });
     this.view3d.camera.fov = 38;
-    this.view3d.camera.near = 0.1;
+    // Keep the near plane as far out as the orbit limits allow: a tiny near
+    // plane ruins depth precision and makes close surfaces flicker through
+    // each other.
+    this.view3d.camera.near = 1;
     this.view3d.camera.far = 180;
     this.app.stage.addChild(this.view3d);
     this.root = this.view3d.root;
@@ -254,7 +459,20 @@ export class BoardScene {
       screenWidth: width,
       screenHeight: height
     });
-    this.monkeyAssets = createMonkeyAssets(this.playerColors);
+    this.monkeyAssets = null;
+    for (const config of RIGGED_MONKEY_MODELS) {
+      const url = this.modelUrls[config.urlKey];
+      if (!url) continue;
+      try {
+        this.monkeyAssets = await createRiggedMonkeyAssets(this.playerColors, url, config);
+        break;
+      } catch (error) {
+        console.warn(`Could not load ${config.urlKey} model, trying next fallback`, error);
+      }
+    }
+    if (!this.monkeyAssets) {
+      this.monkeyAssets = createProceduralMonkeyAssets(this.playerColors);
+    }
     this._buildBoard();
     this._setupCamera();
     this._setupInputGuards();
@@ -286,14 +504,14 @@ export class BoardScene {
     this.terrainTexture = makeTerrainTexture(this.settings.layerColors);
     const terrainMaterial = new Material3D({
       baseColorTexture: this.terrainTexture,
-      roughness: 0.95,
+      roughness: 0.92,
       metallic: 0
     });
     new Mesh3D({
       label: 'mountain',
       geometry: new Geometry3D(terrainData),
       material: terrainMaterial,
-      castShadow: false,
+      castShadow: true,
       receiveShadow: true,
       parent: this.root
     });
@@ -304,10 +522,15 @@ export class BoardScene {
       height: 0.6,
       radialSegments: 64
     });
+    this.groundTexture = makeGroundTexture();
     new Mesh3D({
       label: 'ground',
       geometry: groundGeometry,
-      material: new Material3D({ baseColor: 0x82916a, roughness: 1 }),
+      material: new Material3D({
+        baseColorTexture: this.groundTexture,
+        roughness: 0.98,
+        metallic: 0
+      }),
       position: { x: 0, y: -0.3, z: 0 },
       castShadow: false,
       receiveShadow: true,
@@ -315,19 +538,26 @@ export class BoardScene {
     });
 
     const trailData = buildTrailGeometryData();
+    this.trailTexture = makeTrailTexture();
     new Mesh3D({
       label: 'trail',
       geometry: new Geometry3D(trailData),
-      material: new Material3D({ baseColor: 0xf0e4c6, roughness: 0.9, doubleSided: true }),
+      material: new Material3D({
+        baseColorTexture: this.trailTexture,
+        roughness: 0.88,
+        metallic: 0,
+        doubleSided: true
+      }),
       castShadow: false,
       receiveShadow: true,
       parent: this.root
     });
 
+    const padHeight = 0.07;
     const padGeometry = new CylinderGeometry({
       radiusTop: 0.21,
       radiusBottom: 0.23,
-      height: 0.07,
+      height: padHeight,
       radialSegments: 12
     });
     const palette = this.settings.layerColors || [];
@@ -340,43 +570,38 @@ export class BoardScene {
         roughness: 0.85
       });
     });
+    const summitPadHeight = 0.1;
     const summitPadGeometry = new CylinderGeometry({
       radiusTop: 0.42,
       radiusBottom: 0.46,
-      height: 0.1,
+      height: summitPadHeight,
       radialSegments: 20
     });
     const summitPadMaterial = new Material3D({ baseColor: 0xf5f8fc, roughness: 0.7 });
 
+    // Each pad is tilted to the trail's surface normal so its top face stays
+    // parallel to the sloped ribbon instead of being cut by it. The pad's top
+    // face passes through `info.position`, so its centre sits half a height
+    // below that point along the normal.
     const layers = this.layout.layers;
     for (let layer = 0; layer < layers.length; layer++) {
       for (let index = 0; index < layers[layer].length; index++) {
         const info = this.layout.placeInfo(layer, index);
-        if (layer >= 5) {
-          new Mesh3D({
-            geometry: summitPadGeometry,
-            material: summitPadMaterial,
-            position: {
-              x: info.position.x,
-              y: info.position.y - 0.05,
-              z: info.position.z
-            },
-            castShadow: false,
-            parent: this.root
-          });
-        } else {
-          new Mesh3D({
-            geometry: padGeometry,
-            material: layerPadMaterials[layer],
-            position: {
-              x: info.position.x,
-              y: info.position.y - 0.035,
-              z: info.position.z
-            },
-            castShadow: false,
-            parent: this.root
-          });
-        }
+        const normal = info.surfaceNormal;
+        const height = layer >= 5 ? summitPadHeight : padHeight;
+        new Mesh3D({
+          geometry: layer >= 5 ? summitPadGeometry : padGeometry,
+          material: layer >= 5 ? summitPadMaterial : layerPadMaterials[layer],
+          position: {
+            x: info.position.x - normal.x * (height / 2),
+            y: info.position.y - normal.y * (height / 2),
+            z: info.position.z - normal.z * (height / 2)
+          },
+          quaternion: info.padQuaternion,
+          castShadow: false,
+          receiveShadow: true,
+          parent: this.root
+        });
       }
     }
 
@@ -386,10 +611,11 @@ export class BoardScene {
       height: 0.08,
       radialSegments: 32
     });
+    const campSlotHeight = 0.05;
     const campSlotGeometry = new CylinderGeometry({
       radiusTop: 0.19,
       radiusBottom: 0.21,
-      height: 0.05,
+      height: campSlotHeight,
       radialSegments: 10
     });
     const campSlotMaterial = new Material3D({ baseColor: 0x46382b, roughness: 0.9 });
@@ -414,10 +640,13 @@ export class BoardScene {
           material: campSlotMaterial,
           position: {
             x: position.x,
-            y: CAMP_GROUND_Y - 0.025,
+            // The slot tops sit just proud of the camp pad top instead of
+            // coplanar with it, avoiding z-fighting with the platform.
+            y: CAMP_GROUND_Y + CAMP_SLOT_LIFT - campSlotHeight / 2,
             z: position.z
           },
           castShadow: false,
+          receiveShadow: true,
           parent: this.root
         });
       }
@@ -429,18 +658,20 @@ export class BoardScene {
 
   _addLights() {
     const sun = new DirectionalLight({
-      color: 0xfff3dd,
-      intensity: 2.4
+      color: 0xfff0d2,
+      intensity: 2.8,
+      castShadow: true,
+      shadow: { bias: 0.0015, normalBias: 0.05 }
     });
-    sun.position.set(-7, 16, 9);
+    sun.position.set(-8, 16, 10);
     sun.lookAt({ x: 0, y: 1.8, z: 0 });
     this.root.addChild(sun);
 
     const fill = new DirectionalLight({
-      color: 0xb9d4ff,
-      intensity: 0.55
+      color: 0xa9c9f2,
+      intensity: 0.65
     });
-    fill.position.set(8, 7, -11);
+    fill.position.set(9, 6, -10);
     fill.lookAt({ x: 0, y: 1.5, z: 0 });
     this.root.addChild(fill);
   }
@@ -665,11 +896,9 @@ export class BoardScene {
   }
 
   createMonkey(color, monkeyId) {
-    const view = new MonkeyView({
-      color,
-      monkeyId,
-      assets: this.monkeyAssets
-    });
+    const view = this.monkeyAssets.source
+      ? new RiggedMonkeyView({ color, monkeyId, assets: this.monkeyAssets })
+      : new MonkeyView({ color, monkeyId, assets: this.monkeyAssets });
     return this.addMonkey(view);
   }
 
@@ -678,7 +907,14 @@ export class BoardScene {
     view.root.interactiveChildren = false;
     if (isOwn) {
       view.root.eventMode = 'static';
-      view.root.hitVolume = new Sphere(new Vector3(0, 0.62, 0), 0.68);
+      const hit = this.monkeyAssets.hitSphere || {
+        center: { x: 0, y: 0.45, z: 0 },
+        radius: 0.85
+      };
+      view.root.hitVolume = new Sphere(
+        new Vector3(hit.center.x, hit.center.y, hit.center.z),
+        hit.radius
+      );
       view.root.cursor = 'pointer';
       view.root.on('pointertap', event => {
         if (event.stopPropagation) event.stopPropagation();

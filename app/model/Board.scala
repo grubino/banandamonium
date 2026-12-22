@@ -501,36 +501,47 @@ case class Board(gameId: String,
 
   private def advanceAll(playerId: Int): Board = {
     val moveOneOn: List[Move] =
-      if (monkeyStarts(currentPlayer).length > 0) {
-        if (isMovable(List(monkeyStarts(playerId).head),
-          layers(0)(entranceIndex(playerId)))) {
-          List(Move(playerId, None, None, 1, List(1)))
-        } else List()
-      } else List()
+      if (monkeyStarts(playerId).nonEmpty &&
+        isMovable(List(monkeyStarts(playerId).head), layers(0)(entranceIndex(playerId)))) {
+        List(Move(playerId, None, None, 1, List(1)))
+      } else Nil
     val moveAllOne: List[Move] = allMove(playerId, 1)
     val moves: List[Move] = moveOneOn ++ moveAllOne
     makePossibleMoves(moves)
   }
 
+  private def sourceOf(move: Move): Option[(Int, Int)] =
+    for {
+      layerIndex <- move.layerIndex
+      placeIndex <- move.placeIndex
+    } yield (layerIndex, placeIndex)
+
+  private def moveSourceHasMonkeys(move: Move): Boolean =
+    sourceOf(move) match {
+      case None => monkeyStarts(move.playerId).nonEmpty
+      case Some((layerIndex, placeIndex)) =>
+        layers(layerIndex)(placeIndex).monkeys.exists(_.playerId == move.playerId)
+    }
+
+  /**
+    * Applies each move in order, skipping any that would be illegal by the
+    * time it is reached (blocked destination, nothing left at the source, or
+    * a monkey that cannot advance any further).
+    */
   @tailrec
   final def makePossibleMoves(moves: List[Move]): Board = {
-    if (moves.isEmpty) {
-      this
-    } else {
-      val target =
-        targetIndex(
-          moves.head.playerId,
-          for {
-            layerIndex <- moves.head.layerIndex
-            placeIndex <- moves.head.placeIndex
-          } yield (layerIndex, placeIndex),
-          moves.head.distance.sum)
-      val possibleMoves = if (isMovable(moves.head.playerId, moves.head.monkeyCount, layers(target._1)(target._2))) {
-        moves
-      } else {
-        moves.tail
-      }
-      makeMove(possibleMoves.head).makePossibleMoves(possibleMoves.tail)
+    moves match {
+      case Nil => this
+      case move :: rest =>
+        val legal = moveSourceHasMonkeys(move) && Try {
+          val target = targetIndex(move.playerId, sourceOf(move), move.distance.sum)
+          isMovable(move.playerId, move.monkeyCount, layers(target._1)(target._2))
+        }.getOrElse(false)
+        if (legal) {
+          makeMove(move).makePossibleMoves(rest)
+        } else {
+          makePossibleMoves(rest)
+        }
     }
   }
 
@@ -619,8 +630,8 @@ object LayerGenerator {
       case 0 => 4
       case 1 => 4
       case 2 => 3
-      case 3 => 3
-      case 4 => 2
+      case 3 => 2
+      case 4 => 1
       case 5 => 0
       case _ => throw new IllegalStateException("layer index out of range")
     }

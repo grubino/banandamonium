@@ -1,19 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CAMP_GROUND_Y,
   CAMP_ORBIT_RADIUS,
+  CAMP_SLOT_LIFT,
   MOUNTAIN_HEIGHT,
   MOUNTAIN_RADIUS,
+  SUMMIT_RING_RADIUS,
   WORLD_RADIUS,
   buildTerrainGeometryData,
   buildTrailGeometryData,
   createMountainLayout,
   terrainHeightAt,
+  terrainLayerCoordinateAtV,
   terrainNormalAt
 } from '../src/board-layout-3d.js';
-import { entranceIndex, nextSpace, placeParameter } from '../src/board-geometry.js';
+import { SPIRAL_END, entranceIndex, nextSpace, placeParameter } from '../src/board-geometry.js';
 
-const SIDE_LENGTHS = [4, 4, 3, 3, 2];
+const SIDE_LENGTHS = [4, 4, 3, 2, 1];
 
 function generateLayers(playerCount) {
   const layers = [];
@@ -55,11 +59,59 @@ function distanceToTrail(point, layout) {
   const samples = 600;
   let previous = layout.pathPointAt(0);
   for (let i = 1; i <= samples; i++) {
-    const current = layout.pathPointAt((i / samples) * 5.35);
+    const current = layout.pathPointAt((i / samples) * SPIRAL_END);
     minimum = Math.min(minimum, pointSegmentDistance3D(point, previous, current));
     previous = current;
   }
   return minimum;
+}
+
+function rotateQuaternion(q, v) {
+  const c1 = {
+    x: q.y * v.z - q.z * v.y,
+    y: q.z * v.x - q.x * v.z,
+    z: q.x * v.y - q.y * v.x
+  };
+  const c2 = {
+    x: q.y * c1.z - q.z * c1.y,
+    y: q.z * c1.x - q.x * c1.z,
+    z: q.x * c1.y - q.y * c1.x
+  };
+  return {
+    x: v.x + 2 * (q.w * c1.x + c2.x),
+    y: v.y + 2 * (q.w * c1.y + c2.y),
+    z: v.z + 2 * (q.w * c1.z + c2.z)
+  };
+}
+
+/** Rendered ribbon mesh height at (x, z), or null outside the ribbon. */
+function ribbonHeightAt(trail, x, z) {
+  let best = null;
+  const samples = trail.vertexCount / 2 - 1;
+  const vertex = index => ({
+    x: trail.positions[index * 3],
+    y: trail.positions[index * 3 + 1],
+    z: trail.positions[index * 3 + 2]
+  });
+  for (let i = 0; i < samples; i++) {
+    const a = vertex(i * 2);
+    const b = vertex(i * 2 + 1);
+    const c = vertex(i * 2 + 2);
+    const d = vertex(i * 2 + 3);
+    const e1 = { x: b.x - a.x, z: b.z - a.z };
+    const e2 = { x: c.x - a.x, z: c.z - a.z };
+    const det = e1.x * e2.z - e1.z * e2.x;
+    if (Math.abs(det) < 1e-12) continue;
+    const px = x - a.x;
+    const pz = z - a.z;
+    const s = (px * e2.z - pz * e2.x) / det;
+    const u = (e1.x * pz - e1.z * px) / det;
+    if (s < -0.05 || s > 1.05 || u < -0.02 || u > 1.02) continue;
+    const y = (1 - u) * ((1 - s) * a.y + s * b.y) + u * ((1 - s) * c.y + s * d.y);
+    const rank = Math.abs(s - 0.5) + Math.abs(u - 0.5);
+    if (!best || rank < best.rank) best = { y, rank };
+  }
+  return best ? best.y : null;
 }
 
 test('all 3D places lie on the spiral trail and climb the mountain', () => {
@@ -115,6 +167,40 @@ test('every 3D one-space move follows the trail curve', () => {
   }
 });
 
+test('upper layers have room for pads and pieces at every player count', () => {
+  for (let playerCount = 2; playerCount <= 6; playerCount++) {
+    const { layers, layout } = makeLayout(playerCount);
+    for (let layer = 0; layer < 5; layer++) {
+      const count = layers[layer].length;
+      for (let index = 0; index < count; index++) {
+        const a = layout.placeInfo(layer, index).position;
+        const b = layout.placeInfo(layer, (index + 1) % count).position;
+        assert.ok(distance(a, b) > 1.4,
+          `L${layer}P${index} (${playerCount}p) is too close to its neighbour`);
+      }
+    }
+    const lastLayer4 = layout.placeInfo(4, layers[4].length - 1).position;
+    const summit = layout.placeInfo(5, 0).position;
+    assert.ok(distance(lastLayer4, summit) > 1.2,
+      `last layer-4 place is too close to the summit (${playerCount}p)`);
+    assert.ok(Math.hypot(lastLayer4.x, lastLayer4.z) > SUMMIT_RING_RADIUS,
+      'the top layer sits outside the summit ring');
+  }
+});
+
+test('terrain band mapping follows the climbing layers', () => {
+  assert.ok(Math.abs(terrainLayerCoordinateAtV(1)) < 1e-9);
+  assert.ok(Math.abs(
+    terrainLayerCoordinateAtV(SUMMIT_RING_RADIUS / MOUNTAIN_RADIUS) - 5) < 1e-9);
+  assert.ok(Math.abs(terrainLayerCoordinateAtV(0) - 5) < 1e-9);
+  let previous = -Infinity;
+  for (let step = 0; step <= 20; step++) {
+    const band = terrainLayerCoordinateAtV(1 - step / 20);
+    assert.ok(band >= previous - 1e-9, 'band coordinate increases toward the summit');
+    previous = band;
+  }
+});
+
 test('3D camps sit outside their layer-0 entrances', () => {
   for (let playerCount = 2; playerCount <= 6; playerCount++) {
     const { layers, layout } = makeLayout(playerCount);
@@ -139,6 +225,96 @@ test('3D camps sit outside their layer-0 entrances', () => {
       }
     }
     assert.ok(WORLD_RADIUS > CAMP_ORBIT_RADIUS);
+  }
+});
+
+test('place pads tilt to sit flush on the sloped trail', () => {
+  const trail = buildTrailGeometryData();
+  const padHeight = 0.07;
+  const padRadius = 0.23;
+  for (let playerCount = 2; playerCount <= 6; playerCount++) {
+    const { layers, layout } = makeLayout(playerCount);
+    for (let layer = 0; layer < 5; layer++) {
+      for (let index = 0; index < layers[layer].length; index++) {
+        const info = layout.placeInfo(layer, index);
+        const normal = info.surfaceNormal;
+        const q = info.padQuaternion;
+        assert.ok(Math.abs(Math.hypot(q.x, q.y, q.z, q.w) - 1) < 1e-9,
+          'pad quaternion is a unit quaternion');
+        assert.ok(distance(rotateQuaternion(q, { x: 0, y: 1, z: 0 }), normal) < 1e-6,
+          'pad quaternion turns +Y onto the trail normal');
+        assert.ok(Math.abs(Math.hypot(normal.x, normal.y, normal.z) - 1) < 1e-9);
+        assert.ok(normal.y > 0.8, 'trail normals face upward');
+
+        const onPlane = vector => {
+          const alongNormal = vector.x * normal.x + vector.z * normal.z;
+          const x = vector.x - normal.x * alongNormal;
+          const y = -normal.y * alongNormal;
+          const z = vector.z - normal.z * alongNormal;
+          const length = Math.hypot(x, y, z) || 1;
+          return { x: x / length, y: y / length, z: z / length };
+        };
+        const right = onPlane(info.right);
+        const tangent = onPlane(info.tangent);
+        let overRibbon = 0;
+        for (let step = 0; step < 8; step++) {
+          const angle = (step / 8) * Math.PI * 2;
+          const rim = {
+            x: right.x * Math.cos(angle) + tangent.x * Math.sin(angle),
+            y: right.y * Math.cos(angle) + tangent.y * Math.sin(angle),
+            z: right.z * Math.cos(angle) + tangent.z * Math.sin(angle)
+          };
+          // `info.position` is the pad's top centre and the pad lies in the
+          // plane normal to `surfaceNormal`, so the top rim stays parallel to
+          // the ribbon and clears it all the way around. (The first place
+          // straddles the start of the ribbon, so its rim there is partly off
+          // the mesh.)
+          const top = {
+            x: info.position.x + rim.x * padRadius,
+            y: info.position.y + rim.y * padRadius,
+            z: info.position.z + rim.z * padRadius
+          };
+          const ribbonY = ribbonHeightAt(trail, top.x, top.z);
+          if (ribbonY !== null) {
+            overRibbon++;
+            const clearance = (top.y - ribbonY) * normal.y;
+            assert.ok(clearance > 0.02 && clearance < 0.09,
+              `L${layer}P${index} (${playerCount}p) pad top clearance ${clearance}`);
+          }
+          const bottom = {
+            x: top.x - normal.x * padHeight,
+            y: top.y - normal.y * padHeight,
+            z: top.z - normal.z * padHeight
+          };
+          assert.ok(bottom.y > terrainHeightAt(bottom.x, bottom.z),
+            `L${layer}P${index} (${playerCount}p) pad underside clears the terrain`);
+        }
+        assert.ok(overRibbon >= 4,
+          `L${layer}P${index} (${playerCount}p) pad top sits over the trail`);
+        for (const maxStack of [2, 3]) {
+          for (let sub = 0; sub < maxStack; sub++) {
+            const position = layout.placePosition(layer, index, sub, maxStack);
+            const ribbonY = ribbonHeightAt(trail, position.x, position.z);
+            const surface = Math.max(
+              terrainHeightAt(position.x, position.z),
+              ribbonY === null ? -Infinity : ribbonY);
+            assert.ok(position.y - surface > 0.02,
+              `L${layer}P${index} (${playerCount}p) stacked piece sits on the trail`);
+          }
+        }
+      }
+    }
+  }
+});
+
+test('camp slots stand slightly proud of the camp platform', () => {
+  for (let playerCount = 2; playerCount <= 6; playerCount++) {
+    const { layout } = makeLayout(playerCount);
+    for (let color = 0; color < playerCount; color++) {
+      const slot = layout.campPosition(color, 7);
+      assert.equal(slot.y, CAMP_GROUND_Y + CAMP_SLOT_LIFT);
+      assert.ok(CAMP_SLOT_LIFT > 0);
+    }
   }
 });
 

@@ -166,6 +166,43 @@ class BoardSpec extends Specification {
           MoveStep(None, PlaceRef(0, 0), 1, 1, Some(1)),
           MoveStep(None, PlaceRef(0, 0), 1, 1, Some(1)))))
     }
+    "advance all monkeys on double ones, skipping blocked advances" in {
+      val board = boardWith(0)(
+        (0, 0, List(Monkey(0, 10))),
+        (0, 1, List(Monkey(1, 20), Monkey(1, 21))),
+        (0, 5, List(Monkey(0, 11)))
+      ).consumeDice(Nil, List(1, 1))
+      (board.layers(0)(0).monkeys.map(_.monkeyId).toSet must equalTo(Set(10, 12))) and
+        (board.layers(0)(1).monkeys.map(_.monkeyId) must equalTo(List(20, 21))) and
+        (board.layers(0)(5).monkeys must beEmpty) and
+        (board.layers(0)(6).monkeys.map(_.monkeyId) must equalTo(List(11))) and
+        (board.monkeyStarts(0).length must equalTo(4)) and
+        (board.currentPlayer must equalTo(1)) and
+        (board.turnIndex must equalTo(1))
+    }
+    "keep advancing after skipping a blocked advance on double ones" in {
+      val board = boardWith(0)(
+        (0, 0, List(Monkey(0, 10))),
+        (0, 2, List(Monkey(0, 11))),
+        (0, 3, List(Monkey(1, 20), Monkey(1, 21)))
+      ).consumeDice(Nil, List(1, 1))
+      (board.layers(0)(0).monkeys.map(_.monkeyId) must equalTo(List(12))) and
+        (board.layers(0)(1).monkeys.map(_.monkeyId) must equalTo(List(10))) and
+        (board.layers(0)(2).monkeys.map(_.monkeyId) must equalTo(List(11))) and
+        (board.layers(0)(3).monkeys.map(_.monkeyId) must equalTo(List(20, 21))) and
+        (board.monkeyStarts(0).length must equalTo(4))
+    }
+    "skip monkeys that cannot advance past the fig tree on double ones" in {
+      val board = boardWith(0)(
+        (5, 0, List(Monkey(0, 10))),
+        (0, 5, List(Monkey(0, 11)))
+      ).consumeDice(Nil, List(1, 1))
+      (board.layers(5)(0).monkeys.map(_.monkeyId) must equalTo(List(10))) and
+        (board.layers(0)(6).monkeys.map(_.monkeyId) must equalTo(List(11))) and
+        (board.layers(0)(0).monkeys.map(_.monkeyId) must equalTo(List(12))) and
+        (board.currentPlayer must equalTo(1)) and
+        (board.turnIndex must equalTo(1))
+    }
     "omit illegal stack options but allow stomping a smaller stack" in {
       val stackMove = List(Move(0, Some(1), Some(0), 2, List(2, 2)))
       val blocked = boardWith(0)(
@@ -246,6 +283,13 @@ class BoardSpec extends Specification {
             b.layers(1)(0).monkeys must haveLength(0)
             b.layers(0)(0).monkeys must haveLength(1)
         }.getOrElse(throw new IllegalStateException("parser did not return a board"))
+    }
+  }
+
+  "LayerGenerator" should {
+    "generate reduced upper layers" in {
+      LayerGenerator.generateLayers(4).map(_.length) must
+        equalTo(Vector(16, 16, 12, 8, 4, 1))
     }
   }
 }

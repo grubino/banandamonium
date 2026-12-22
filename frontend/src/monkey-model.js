@@ -6,8 +6,8 @@ import {
   SphereGeometry
 } from '@pixi/3d';
 
-/** Shared geometries and materials for all monkeys. */
-export function createMonkeyAssets(playerColors) {
+/** Shared geometries and materials for the procedural fallback monkeys. */
+export function createProceduralMonkeyAssets(playerColors) {
   const geometries = {
     torso: new CapsuleGeometry({ radius: 0.25, height: 0.66, radialSegments: 8, heightSegments: 2 }),
     head: new SphereGeometry({ radius: 0.24, widthSegments: 10, heightSegments: 8 }),
@@ -47,7 +47,7 @@ function addMesh(parent, geometry, material, position = {}) {
  * sprite interface (position, bananaData, gotoAndPlay/gotoAndStop, update)
  * to drive it through the existing turn/animation controller.
  */
-const MONKEY_BASE_SCALE = 1.15;
+export const MONKEY_BASE_SCALE = 1.0;
 
 export class MonkeyView {
   constructor({ color, monkeyId, assets, stackSize = 1 }) {

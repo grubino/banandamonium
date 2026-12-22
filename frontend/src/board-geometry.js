@@ -81,7 +81,7 @@ export function nextSpace(layer, index, layers) {
 }
 
 /** Logical path (place-centre points) a piece follows for a one-space step. */
-export function transitionPath(fromLayer, fromIndex, toLayer, toIndex, layers, geometry, samples = 16) {
+export function transitionPath(fromLayer, fromIndex, toLayer, toIndex, layers, geometry, samples = 24) {
   const tFrom = placeParameter(fromLayer, fromIndex, layers);
   const tTo = placeParameter(toLayer, toIndex, layers);
   const points = [];
@@ -89,4 +89,33 @@ export function transitionPath(fromLayer, fromIndex, toLayer, toIndex, layers, g
     points.push(geometry.pointAt(tFrom + (tTo - tFrom) * (i / samples)));
   }
   return { points };
+}
+
+/**
+ * Per-waypoint targets for a path move. `centerPoints` are sampled along the
+ * trail and include the destination centre; `target` may be offset to a stack
+ * slot around the pad. Intermediate steps have target === centerTarget, so
+ * they stay on the centreline, while a final stack-slot offset is blended in
+ * gradually over the last `blendCount` waypoints instead of causing a sharp
+ * last-moment swerve toward the platform.
+ */
+export function buildMoveWaypoints(centerPoints, target, centerTarget, blendCount = 5) {
+  const offsetX = target.x - centerTarget.x;
+  const offsetY = target.y - centerTarget.y;
+  const offsetZ = target.z - centerTarget.z;
+  const count = Math.min(blendCount, centerPoints.length);
+  const waypoints = centerPoints.map((point, i) => {
+    const remaining = centerPoints.length - 1 - i;
+    if (remaining >= count) return { x: point.x, y: point.y, z: point.z };
+    const frac = (count - remaining) / count;
+    return {
+      x: point.x + offsetX * frac,
+      y: point.y + offsetY * frac,
+      z: point.z + offsetZ * frac
+    };
+  });
+  if (waypoints.length > 0) {
+    waypoints[waypoints.length - 1] = { x: target.x, y: target.y, z: target.z };
+  }
+  return waypoints;
 }

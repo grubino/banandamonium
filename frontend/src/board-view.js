@@ -1,7 +1,7 @@
 import $ from './ui.js';
 import Backbone from 'backbone';
 import { createBoardCollection } from './model.js';
-import { entranceIndex } from './board-geometry.js';
+import { buildMoveWaypoints, entranceIndex } from './board-geometry.js';
 import { createMountainLayout } from './board-layout-3d.js';
 import { BoardScene } from './board-scene.js';
 
@@ -94,7 +94,7 @@ class SpriteTween {
   }
 }
 
-export function createBoardView({ gameId, playerId, settings }) {
+export function createBoardView({ gameId, playerId, settings, modelUrls }) {
   const BoardView = Backbone.View.extend({
     el: '#game-canvas',
 
@@ -125,7 +125,8 @@ export function createBoardView({ gameId, playerId, settings }) {
         layout: this.layout,
         playerColors: this.playerColors,
         playerId,
-        maxStack: this.maxStack
+        maxStack: this.maxStack,
+        modelUrls
       });
       await this.scene.init({
         canvas: this.el,
@@ -758,11 +759,13 @@ export function createBoardView({ gameId, playerId, settings }) {
       const index = sprite.bananaData.index;
       const layer = sprite.bananaData.layer;
       const color = sprite.bananaData.color;
-      const subindexFor = move => (
-        finalSubindex !== undefined && move.layer === toLayer && move.index === toIndex
+      const subindexFor = move => {
+        const isFinal = move.layer === toLayer && move.index === toIndex;
+        if (!isFinal) return undefined;
+        return finalSubindex !== undefined
           ? finalSubindex
-          : layers[move.layer][move.index].monkeys.length
-      );
+          : layers[move.layer][move.index].monkeys.length;
+      };
       if (sprite.bananaData.tweenedSprite === undefined) {
         sprite.bananaData.tweenedSprite = SpriteTween.get(sprite, this.tweens);
       }
@@ -828,21 +831,20 @@ export function createBoardView({ gameId, playerId, settings }) {
 
       if (pathPoints && pathPoints.length > 2) {
         // Follow the drawn 3D spiral using absolute waypoints (so queued
-        // multi-space moves don't derive from stale live positions).
-        const waypoints = pathPoints.slice(1, -1);
-        waypoints.push(target);
+        // multi-space moves don't derive from stale live positions). Only the
+        // final landing blends into a stack slot; intermediate platforms stay
+        // on the trail centreline so passing pieces don't swerve toward pads.
+        const centerTarget = this.placePosition(layer, index);
+        const waypoints = buildMoveWaypoints(
+          pathPoints.slice(1), target, centerTarget);
         const duration = STEP_TWEEN_MS / waypoints.length;
-        let previous = source;
         waypoints.forEach(point => {
-          const dx = point.x - previous.x;
-          const dz = point.z - previous.z;
           tweenedSprite
             .call(() => {
-              sprite.faceDirection(dx, dz);
+              sprite.faceDirection(point.x - sprite.x, point.z - sprite.z);
               sprite.gotoAndPlay('walk');
             })
             .to({ x: point.x, y: point.y, z: point.z }, duration);
-          previous = point;
         });
         sprite.bananaData.index = index;
         sprite.bananaData.layer = layer;

@@ -8,7 +8,8 @@ async function start() {
   createBoardView({
     gameId: session.gameId,
     playerId: session.playerId,
-    settings: session.settings
+    settings: session.settings,
+    modelUrls: session.modelUrls
   });
 }
 
