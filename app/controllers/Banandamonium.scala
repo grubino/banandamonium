@@ -108,6 +108,8 @@ class Banandamonium @Inject() (
   def roll(id: String, playerId: Int): Action[AnyContent] = Action.async { implicit request =>
     boards.currentBoard(id).flatMap {
       case None => Future.successful(NotFound("board " + id + " doesn't exist"))
+      case Some(board) if board.hasWinner =>
+        Future.successful(BadRequest("game is already won"))
       case Some(board) if board.currentPlayer != playerId =>
         Future.successful(BadRequest("out of turn"))
       case Some(board) if board.awaitingEndTurn =>
@@ -130,6 +132,8 @@ class Banandamonium @Inject() (
       _ => Future.successful(BadRequest("invalid move object")),
       turn => {
         (boards.currentBoard(id) zip boards.currentRolls(id)).flatMap {
+          case (Some(board), _) if board.hasWinner =>
+            Future.successful(BadRequest("game is already won"))
           case (Some(board), Some(rolls)) if board.awaitingEndTurn =>
             Future.successful(BadRequest("turn is awaiting end"))
           case (Some(board), Some(rolls)) if board.currentPlayer != playerId =>
@@ -155,6 +159,8 @@ class Banandamonium @Inject() (
     (boards.currentBoard(id) zip boards.currentRolls(id)).flatMap {
       case (None, _) =>
         Future.successful(NotFound("board " + id + " doesn't exist"))
+      case (Some(board), _) if board.hasWinner =>
+        Future.successful(BadRequest("game is already won"))
       case (Some(board), _) if board.currentPlayer != playerId =>
         Future.successful(BadRequest("out of turn"))
       case (Some(board), _) if board.awaitingEndTurn =>
@@ -180,6 +186,8 @@ class Banandamonium @Inject() (
       play => {
         boards.currentBoard(id).flatMap {
           case None => Future.successful(NotFound("board " + id + " doesn't exist"))
+          case Some(board) if board.hasWinner =>
+            Future.successful(BadRequest("game is already won"))
           case Some(board) if board.currentPlayer != playerId =>
             Future.successful(BadRequest("out of turn"))
           case Some(board) =>
@@ -200,6 +208,8 @@ class Banandamonium @Inject() (
   def endTurn(id: String, playerId: Int): Action[AnyContent] = Action.async { _ =>
     boards.currentBoard(id).flatMap {
       case None => Future.successful(NotFound("board " + id + " doesn't exist"))
+      case Some(board) if board.hasWinner =>
+        Future.successful(BadRequest("game is already won"))
       case Some(board) if board.currentPlayer != playerId =>
         Future.successful(BadRequest("out of turn"))
       case Some(board) if !board.awaitingEndTurn =>
@@ -219,6 +229,8 @@ class Banandamonium @Inject() (
 
   def getMoves(id: String, playerId: Int): Action[AnyContent] = Action.async { implicit request =>
     (boards.currentBoard(id) zip boards.currentRolls(id)).flatMap {
+      case (Some(board), _) if board.hasWinner =>
+        Future.successful(BadRequest("game is already won"))
       case (Some(board), Some(rolls)) if rolls.turnIndex == board.turnIndex =>
         if (board.awaitingEndTurn) {
           Future.successful(BadRequest("turn is awaiting end"))

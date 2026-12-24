@@ -314,6 +314,41 @@ class ApplicationSpec extends PlaySpecification {
         (board.turnIndex mustEqual 0)
     }
 
+    "declare and lock a summit winner through the move endpoint" in {
+      val ctx = new TestContext
+      val token = loggedInToken(ctx)
+      status(ctx.controller.createBoard("demo", 2, 2, 2)(boardRequest("/newBoard/demo", token))) mustEqual CREATED
+      val initial = awaitBoard(ctx, "demo")
+      val own = initial.monkeyStarts(0).take(2)
+      val ownIds = own.map(_.monkeyId).toSet
+      // Two-player layer 4 has capacity 2; its last place (4,1) steps onto the summit.
+      val layers = initial.layers
+        .updated(5, initial.layers(5).updated(0,
+          initial.layers(5)(0).addMonkeys(List(own.head))))
+        .updated(4, initial.layers(4).updated(1,
+          initial.layers(4)(1).addMonkeys(List(own(1)))))
+      val prepared = initial.copy(
+        layers = layers,
+        monkeyStarts = initial.monkeyStarts.map(ms => ms.filterNot(m => ownIds.contains(m.monkeyId))))
+        .withNextState
+      awaitResult(ctx.boards.insertBoard(prepared))
+      awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(1))))
+      val turn = Turn("demo", 0, List(Move(0, Some(4), Some(1), 1, List(1))), List(), None)
+      status(ctx.controller.move("demo", 0)(
+        FakeRequest(POST, "/move/demo/0").withBody(Json.toJson(turn)))) mustEqual OK
+      val won = awaitBoard(ctx, "demo")
+      (won.winnerId must beSome(0)) and
+        (won.layers(5)(0).monkeys.map(_.playerId) mustEqual List(0, 0)) and
+        (won.currentPlayer mustEqual 0) and
+        (won.turnIndex mustEqual 0) and
+        (won.awaitingEndTurn must beFalse) and
+        (status(ctx.controller.roll("demo", 0)(FakeRequest(GET, "/roll/demo/0"))) mustEqual BAD_REQUEST) and
+        (status(ctx.controller.getMoves("demo", 0)(FakeRequest(GET, "/moves/demo/0"))) mustEqual BAD_REQUEST) and
+        (status(ctx.controller.playCard("demo", 0)(
+          FakeRequest(POST, "/card/demo/0").withBody(Json.obj("cardId" -> 1, "targets" -> Json.arr())))) mustEqual BAD_REQUEST) and
+        (status(ctx.controller.endTurn("demo", 0)(FakeRequest(POST, "/endTurn/demo/0"))) mustEqual BAD_REQUEST)
+    }
+
     "award a banana card through the stuck endpoint when no legal move exists" in {
       val ctx = new TestContext
       val token = loggedInToken(ctx)

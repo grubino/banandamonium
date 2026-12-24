@@ -22,7 +22,8 @@ case class Board(gameId: String,
                  pendingBananaAwards: List[Int] = Nil,
                  awaitingEndTurn: Boolean = false,
                  extraRoll: Boolean = false,
-                 pieceMotions: List[PieceMotion] = Nil) {
+                 pieceMotions: List[PieceMotion] = Nil,
+                 winnerId: Option[Int] = None) {
 
   private lazy val bananaSpaceSet: Set[(Int, Int)] =
     LayerGenerator.bananaCardSpaces(layers)
@@ -60,9 +61,32 @@ case class Board(gameId: String,
     }
   }
 
-  private def checkWinCondition(playerId: Int): Boolean = {
-    layers.takeRight(2).flatten.map(_.monkeys.count(_.playerId == playerId)).sum >= 5
-  }
+  /**
+    * A player wins by filling the single summit space with their own pieces
+    * until the space is at capacity, leaving no legal landing spot for any
+    * other player.
+    */
+  private def summitWinnerIn(boardLayers: Vector[Vector[Place]]): Option[Int] =
+    boardLayers.lastOption.flatMap(_.headOption).flatMap { summit =>
+      val owners = summit.monkeys.map(_.playerId).distinct
+      if (summit.monkeys.length >= maxStack && owners.length == 1) owners.headOption
+      else None
+    }
+
+  def winningPlayer: Option[Int] = winnerId.orElse(summitWinnerIn(layers))
+
+  def winner(): Int = winningPlayer.getOrElse(-1)
+
+  def hasWinner: Boolean = winningPlayer.isDefined
+
+  /** Mark the winner once and freeze turn-scoped flags when the game ends. */
+  private def withSummitWinner: Board =
+    winningPlayer match {
+      case Some(id) =>
+        if (winnerId.contains(id) && !awaitingEndTurn && !extraRoll) this
+        else copy(winnerId = Some(id), awaitingEndTurn = false, extraRoll = false)
+      case None => this
+    }
 
   @tailrec
   private def targetIndex(playerId: Int, positionTuple: Option[(Int, Int)], distance: Int): (Int, Int) = {
@@ -158,7 +182,7 @@ case class Board(gameId: String,
   private def resolveBumps(): Board = {
     val overflows = findOverflows()
     if (overflows.isEmpty) {
-      this
+      withSummitWinner
     } else {
       resolveBump(overflows.head).resolveBumps()
     }
@@ -225,7 +249,7 @@ case class Board(gameId: String,
       layers = updatedLayers,
       monkeyStarts = newMonkeyStarts,
       bananaCards = updatedCards,
-      pieceMotions = Nil)
+      pieceMotions = Nil).withSummitWinner
   }
 
   def slideMonkeysUp(mCoord: (Int, Int, Int, Int)): Board = {
@@ -264,6 +288,7 @@ case class Board(gameId: String,
           monkeyStarts.updated(mCoord._1, monkeyStarts(mCoord._1) ++ monkeys))
           .copy(pieceMotions =
             monkeys.map(monkey => PieceMotion(monkey, PieceMotion.SlideDown)))
+          .withSummitWinner
     }
 
   }
@@ -319,7 +344,7 @@ case class Board(gameId: String,
       layers = updatedLayers,
       bananaCards = updatedCards,
       pieceMotions = List(startMonkey, endMonkey).map(monkey =>
-        PieceMotion(monkey, PieceMotion.Swap)))
+        PieceMotion(monkey, PieceMotion.Swap))).withSummitWinner
   }
 
   private def moveMonkeys(monkeys: List[Monkey], start: Option[(Int, Int)], end: Option[(Int, Int)]): Board = {
@@ -405,24 +430,29 @@ case class Board(gameId: String,
     * have already been drawn into hands immediately.
     */
   def finishTurn(): Board = {
-    // New arrivals are awarded immediately; resolving any leftover pending
-    // awards here keeps older in-flight board states backwards compatible.
-    val awarded =
-      if (pendingBananaAwards.nonEmpty) bananaCards.awardAll(pendingBananaAwards)
-      else bananaCards
-    val newCurrentPlayer =
-      if (extraRoll) currentPlayer else (currentPlayer + 1) % playerCount
-    copy(
-      bananaCards = awarded,
-      currentPlayer = newCurrentPlayer,
-      turnIndex = turnIndex + 1,
-      pendingBananaAwards = Nil,
-      awaitingEndTurn = false,
-      extraRoll = false)
+    if (hasWinner) {
+      withSummitWinner
+    } else {
+      // New arrivals are awarded immediately; resolving any leftover pending
+      // awards here keeps older in-flight board states backwards compatible.
+      val awarded =
+        if (pendingBananaAwards.nonEmpty) bananaCards.awardAll(pendingBananaAwards)
+        else bananaCards
+      val newCurrentPlayer =
+        if (extraRoll) currentPlayer else (currentPlayer + 1) % playerCount
+      copy(
+        bananaCards = awarded,
+        currentPlayer = newCurrentPlayer,
+        turnIndex = turnIndex + 1,
+        pendingBananaAwards = Nil,
+        awaitingEndTurn = false,
+        extraRoll = false)
+    }
   }
 
   /** Keep the turn open after moves when the player still holds cards. */
-  def pauseForCards(): Board = copy(awaitingEndTurn = true)
+  def pauseForCards(): Board =
+    if (hasWinner) withSummitWinner else copy(awaitingEndTurn = true)
 
   private def findMonkeyOnBoard(monkeyId: Int): Option[(Monkey, Int, Int)] = {
     for {
@@ -477,6 +507,9 @@ case class Board(gameId: String,
     * untouched and the card stays in hand.
     */
   def playBananaCard(playerId: Int, cardId: Int, targetMonkeyIds: List[Int]): Board = {
+    if (hasWinner) {
+      throw new IllegalStateException("game is already won")
+    }
     if (currentPlayer != playerId) {
       throw new IllegalArgumentException("it is not player " + playerId + "'s turn")
     }
@@ -501,6 +534,7 @@ case class Board(gameId: String,
     val afterEffect =
       new MonkeyTalk(boardForEffect, targetSymbols).execute(card.monkeyTalk).settleBumps()
     afterEffect.copy(bananaCards = afterEffect.bananaCards.discardCard(playedCard))
+      .withSummitWinner
   }
 
   def applyMovesStrict(moves: List[Move]): Board =
@@ -725,15 +759,6 @@ case class Board(gameId: String,
     }
   }
 
-  def winner(): Int = {
-    val winners: IndexedSeq[Boolean] =
-      for {
-        i <- 0 until playerCount
-        won = checkWinCondition(i)
-      } yield won
-    winners.indexWhere(_ == true)
-  }
-
   def allMove(playerId: Int, distance: Int): List[Move] =
     allMovesMatching(playerId, None, None, distance)
 
@@ -825,15 +850,8 @@ case class Board(gameId: String,
   }
 
   private def checkWinners(): Unit = {
-    val winners: IndexedSeq[Boolean] =
-      for {
-        i <- 0 until playerCount
-        won = checkWinCondition(i)
-      } yield won
-    if (winners.count(_ == true) == 1) {
+    if (hasWinner) {
       throw new IllegalStateException("game is already won")
-    } else if (winners.count(_ == true) > 1) {
-      throw new IllegalStateException("there can be only one!")
     }
   }
 
@@ -929,20 +947,13 @@ case class Board(gameId: String,
     * the turn to finish immediately (e.g. dice moves with an empty hand).
     */
   def consumeDice(diceDecisions: List[Move], diceRolls: List[Int]): Board = {
-    val winners: IndexedSeq[Boolean] =
-      for {
-        i <- 0 until playerCount
-        won = checkWinCondition(i)
-      } yield won
-    if (winners.count(_ == true) == 1) {
-      this
-    } else if (winners.count(_ == true) > 1) {
-      throw new IllegalStateException("there can be only one!")
+    if (hasWinner) {
+      withSummitWinner
     } else if (diceDecisions.isEmpty && !diceRolls.forall(_ == 1)) {
       this
     } else {
       val (resolved, _) = resolveDiceMoves(diceDecisions, diceRolls)
-      resolved.finishTurn()
+      if (resolved.hasWinner) resolved else resolved.finishTurn()
     }
   }
 
@@ -950,11 +961,14 @@ case class Board(gameId: String,
     * Controller move resolution: if the current player still holds banana
     * cards after the moves resolve (including a card awarded for unused dice),
     * pause in the post-move card window; otherwise end the turn normally.
+    * Filling the summit ends the game immediately without pausing or passing
+    * the turn.
     */
   def consumeDiceOrPause(diceDecisions: List[Move], diceRolls: List[Int]): Board = {
     checkWinners()
     val (resolved, _) = resolveDiceMoves(diceDecisions, diceRolls)
-    if (resolved.bananaCards.hand(resolved.currentPlayer).nonEmpty) resolved.pauseForCards()
+    if (resolved.hasWinner) resolved
+    else if (resolved.bananaCards.hand(resolved.currentPlayer).nonEmpty) resolved.pauseForCards()
     else resolved.finishTurn()
   }
 

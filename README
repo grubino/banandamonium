@@ -132,6 +132,16 @@ cannot be intentionally stranded. On double 1s, **Advance All** counts as
 consuming the roll if it moves at least one monkey; if it would move nothing
 and no other legal play exists, the roll is treated as stuck.
 
+## Winning
+
+The first player to fill the single summit spot (`layer 5, place 0`) with
+their own pieces wins. The summit holds `maxStack` pieces (2 by default), and
+once it is completely filled with one player's monkeys no other player has a
+legal landing spot there. Winning ends the game immediately: the winning state
+is marked with `winnerId`, further rolls/moves/cards/end-turn requests are
+rejected, and the UI displays a victory banner. The summit pieces also keep the
+winner's highlight aura.
+
 ## Banana cards
 
 Special **banana-card spaces** sit along the single spiral path. The first is
@@ -233,6 +243,7 @@ instead of walking pieces around the spiral.
     npm test
 
 `BoardSpec` covers the game rules (including legal turn-option enumeration);
+`WinConditionSpec` covers filling and locking the summit for victory;
 `BananaCardSpec` covers banana-space placement, award rules (stacks, stomps,
 swaps, slides, parked pieces), the 7-card hand limit, deck/discard cycling, card
 target validation, and MonkeyTalk regressions; `ApplicationSpec` exercises the

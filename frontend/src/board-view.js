@@ -159,6 +159,12 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
 
     _updateTurnAura() {
       if (!this.scene || !this.model) return;
+      const winner = this._winnerId();
+      if (winner !== null) {
+        const color = this.playerColors[winner % this.playerColors.length];
+        this.scene.setTurnAura(winner, color);
+        return;
+      }
       const turnIndex = this.model.get('turnIndex');
       const hasRoll = Boolean(this.roll && this.roll.turnIndex === turnIndex);
       if (!hasRoll) {
@@ -253,8 +259,45 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       return Boolean(this.model.get('awaitingEndTurn'));
     },
 
+    _winnerId() {
+      if (!this.model) return null;
+      const stored = this.model.get('winnerId');
+      if (stored !== null && stored !== undefined) return Number(stored);
+      // Fallback for board states stored before winnerId existed: the summit
+      // is full of one player's pieces, so no other player can land there.
+      const layers = this.model.get('layers') || [];
+      const summit = layers.length > 0 && layers[layers.length - 1].length > 0
+        ? layers[layers.length - 1][0]
+        : null;
+      const maxStack = this.model.get('maxStack') || 2;
+      if (!summit || !summit.monkeys || summit.monkeys.length < maxStack) return null;
+      const owners = new Set(summit.monkeys.map(monkey => monkey.playerId));
+      return owners.size === 1 ? summit.monkeys[0].playerId : null;
+    },
+
+    _isGameOver() {
+      return this._winnerId() !== null;
+    },
+
+    _renderWinner() {
+      const overlay = $('#winner-overlay');
+      if (!overlay.length) return;
+      const winner = this._winnerId();
+      if (winner === null) {
+        overlay.prop('hidden', true).hide();
+        return;
+      }
+      const won = winner === playerId;
+      $('#winner-title').text(won ? 'You win!' : `Player ${winner + 1} wins!`);
+      $('#winner-subtitle').text(won
+        ? 'You filled the summit and no other player can land there.'
+        : `Player ${winner + 1} filled the summit and no other player can land there.`);
+      overlay.prop('hidden', false).show();
+    },
+
     _canPlayCards() {
       return Boolean(this.model) &&
+        !this._isGameOver() &&
         this.model.get('currentPlayer') === playerId &&
         !this.moveInProgress &&
         !this.rolling &&
@@ -264,6 +307,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
 
     _canSelect() {
       return Boolean(this.turnOptions) &&
+        !this._isGameOver() &&
         !this.moveInProgress &&
         !this.rolling &&
         !this.cardTargeting &&
@@ -448,7 +492,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     },
 
     async _playCard(card, targetIds) {
-      if (this.playingCard || this.moveInProgress) return;
+      if (this.playingCard || this.moveInProgress || this._isGameOver()) return;
       this.playingCard = true;
       this.moveInProgress = true;
       this.turnNotice = '';
@@ -488,7 +532,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     },
 
     async _endTurn() {
-      if (this.moveInProgress || !this._isAwaitingEndTurn() ||
+      if (this.moveInProgress || this._isGameOver() || !this._isAwaitingEndTurn() ||
         this.model.get('currentPlayer') !== playerId) return;
       this.moveInProgress = true;
       this.turnNotice = '';
@@ -772,7 +816,8 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     },
 
     async _confirmStagedMove() {
-      if (!this.pending || !this.pending.readyToConfirm || this.moveInProgress) return;
+      if (!this.pending || !this.pending.readyToConfirm || this.moveInProgress ||
+        this._isGameOver()) return;
       const pending = this.pending;
       const partialAward = Boolean(this.turnOptions && this.turnOptions.partial);
       this.moveInProgress = true;
@@ -808,7 +853,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       this._updateTurnUI();
       this._renderHand();
       this._renderOpponentHands();
-      if (this.moveInProgress) return;
+      if (this._isGameOver() || this.moveInProgress) return;
       if (this.cardTargeting) {
         const ready = this._cardTargetsReady();
         const confirm = $('<button id="confirm-card-button" class="action-button primary-button" type="button"></button>')
@@ -849,7 +894,21 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
 
     _updateTurnUI() {
       if (!this.rollButton) return;
+      const winner = this._winnerId();
       const isTurn = this.model.get('currentPlayer') === playerId;
+      const status = $('#turn-status');
+      if (winner !== null) {
+        this.rollButton.toggle(false);
+        if (status.length) {
+          const won = winner === playerId;
+          status.text(won ? 'You win — summit claimed!' : `Player ${winner + 1} wins — summit claimed!`);
+          status.toggleClass('your-turn', won);
+          status.toggleClass('winner', true);
+        }
+        this._renderWinner();
+        return;
+      }
+      if (status.length) status.removeClass('winner');
       const turnIndex = this.model.get('turnIndex');
       const hasRoll = Boolean(this.roll && this.roll.turnIndex === turnIndex);
       const awaiting = this._isAwaitingEndTurn();
@@ -859,7 +918,6 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
         .toggle(visible)
         .prop('disabled', this.rolling)
         .text(this.rolling ? 'Rolling…' : 'Roll Dice');
-      const status = $('#turn-status');
       if (status.length) {
         const statusText = isTurn
           ? (awaiting ? 'Your turn — finish up' : 'Your turn')
@@ -867,9 +925,17 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
         status.text(statusText);
         status.toggleClass('your-turn', isTurn);
       }
+      this._renderWinner();
     },
 
     _updateHint() {
+      if (this._isGameOver()) {
+        const winner = this._winnerId();
+        this._setHint(winner === playerId
+          ? 'You filled the summit — victory!'
+          : `Player ${winner + 1} filled the summit and won.`);
+        return;
+      }
       if (this.cardTargeting) {
         const card = this.cardTargeting.card;
         const remaining = card.targets - this.cardTargeting.targets.length;
@@ -988,7 +1054,8 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     _applyRoll(roll) {
       // The board may already have moved on (e.g. another tab or a very slow
       // roll animation finishing after the server paused for End Turn).
-      if (this._isAwaitingEndTurn() || roll.turnIndex !== this.model.get('turnIndex')) {
+      if (this._isGameOver() || this._isAwaitingEndTurn() ||
+        roll.turnIndex !== this.model.get('turnIndex')) {
         this.rolling = false;
         this._updateControls();
         this._updateTurnAura();
@@ -1008,7 +1075,8 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     },
 
     async _claimStuckBananaCard(roll) {
-      if (this.claimingStuck || !roll || roll.turnIndex !== this.model.get('turnIndex') ||
+      if (this.claimingStuck || this._isGameOver() || !roll ||
+        roll.turnIndex !== this.model.get('turnIndex') ||
         this.model.get('currentPlayer') !== playerId) return;
       this.claimingStuck = true;
       this._setHint('No legal moves — claiming a banana card…');
@@ -1032,13 +1100,14 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     },
 
     async _loadTurnOptions(roll) {
+      if (this._isGameOver()) return;
       try {
         const response = await fetch(`/moves/${gameId}/${playerId}`);
         if (!response.ok) {
           throw new Error(`${response.status} ${await response.text()}`);
         }
         const options = await response.json();
-        if (!this.roll || this.roll.turnIndex !== roll.turnIndex) return;
+        if (this._isGameOver() || !this.roll || this.roll.turnIndex !== roll.turnIndex) return;
         this.turnOptions = options;
         this._renderSelection();
         this._renderMarkers();
@@ -1058,8 +1127,8 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     },
 
     async _restoreRolls() {
-      if (this.restoringRolls || this.roll || this.moveInProgress || this.pending ||
-        this._isAwaitingEndTurn()) return;
+      if (this.restoringRolls || this._isGameOver() || this.roll || this.moveInProgress ||
+        this.pending || this._isAwaitingEndTurn()) return;
       this.restoringRolls = true;
       try {
         const response = await fetch(`/rolls/${gameId}`);
@@ -1079,7 +1148,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
 
     async rollDice(event) {
       event.preventDefault();
-      if (this.rolling || this.moveInProgress || this.pending ||
+      if (this.rolling || this._isGameOver() || this.moveInProgress || this.pending ||
         this.cardTargeting || this._isAwaitingEndTurn()) return;
       if (this.model.get('currentPlayer') !== playerId) return;
       if (this.roll && this.roll.turnIndex === this.model.get('turnIndex')) return;
@@ -1497,6 +1566,10 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
         }
       }
       this.model = newBoard;
+      const gameOver = this._isGameOver();
+      if (gameOver) {
+        this._clearMoveUI();
+      }
       const turnIndex = newBoard.get('turnIndex');
       const turnChanged = previousTurnIndex !== undefined && previousTurnIndex !== turnIndex;
       const awaiting = this._isAwaitingEndTurn();
@@ -1508,11 +1581,11 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       if (turnChanged || (this.roll && this.roll.turnIndex !== turnIndex)) {
         this._clearMoveUI();
       }
-      if (newBoard.get('currentPlayer') === playerId && !awaiting &&
+      if (!gameOver && newBoard.get('currentPlayer') === playerId && !awaiting &&
         (!this.roll || this.roll.turnIndex !== turnIndex)) {
         this._restoreRolls();
       }
-      if (this.roll && this.roll.turnIndex === turnIndex &&
+      if (!gameOver && this.roll && this.roll.turnIndex === turnIndex &&
         newBoard.get('currentPlayer') === playerId && !awaiting) {
         // A card played after rolling may have moved pieces; recompute legal
         // destinations for the still-valid roll.

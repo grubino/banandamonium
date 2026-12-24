@@ -31,6 +31,13 @@
   </head>
   <body>
     <div id="turn-status"></div>
+    <div id="winner-overlay" class="winner-overlay" hidden aria-live="assertive">
+      <div class="winner-card">
+        <div class="winner-crown" aria-hidden="true">👑</div>
+        <div id="winner-title"></div>
+        <div id="winner-subtitle"></div>
+      </div>
+    </div>
     <div id="dice-box">
       <button id="roll-dice-button" type="button">Roll Dice</button>
     </div>
