@@ -493,6 +493,25 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .auth-switch a { font-weight: 800; text-decoration: none; }
 .auth-switch a:hover { text-decoration: underline; }
 
+.forbidden-wrap {
+    display: grid;
+    place-items: center;
+    min-height: 100vh;
+    min-height: 100dvh;
+    padding: 24px;
+}
+
+.forbidden-card {
+    display: grid;
+    gap: 14px;
+    text-align: left;
+}
+
+.forbidden-card h1 { font-size: clamp(28px, 5vw, 38px); }
+.forbidden-copy { color: var(--muted-strong); font-size: 16px; line-height: 1.6; }
+.forbidden-copy strong { color: #ffffff; overflow-wrap: anywhere; }
+.forbidden-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+
 
 /* Dashboard */
 .dash-header {

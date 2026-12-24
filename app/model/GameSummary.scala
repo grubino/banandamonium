@@ -30,18 +30,19 @@ object GameSummary {
   val Finished = "finished"
 
   def fromBoard(board: Board,
-                callerTokens: Set[String],
-                tokenNames: Map[String, String]): GameSummary = {
+                callerAccounts: Set[String],
+                legacyTokenNames: Map[String, String] = Map.empty): GameSummary = {
     val winner = board.winningPlayer
     val finished = winner.isDefined
-    val joined = board.playerTokens.length
+    val accounts = board.accountIds(legacyTokenNames)
+    val joined = accounts.length
     val open = !finished && joined < board.playerCount
     val status =
       if (finished) Finished
       else if (open) Open
       else InProgress
-    val players = board.playerTokens.zipWithIndex.map { case (token, seat) =>
-      GamePlayer(seat, tokenNames.getOrElse(token, "Unknown player"), callerTokens.contains(token))
+    val players = accounts.zipWithIndex.map { case (account, seat) =>
+      GamePlayer(seat, account, callerAccounts.contains(account))
     }
     val yourSeat = players.find(_.isYou).map(_.seat)
     val currentName = players.find(_.seat == board.currentPlayer).map(_.name)

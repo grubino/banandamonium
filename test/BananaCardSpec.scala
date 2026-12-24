@@ -98,6 +98,24 @@ class BananaCardSpec extends Specification {
   }
 
   "Banana card awards" should {
+    "seed a starter deck when a legacy board has no card state at all" in {
+      val empty = BananaCards(Nil, Nil, Nil)
+      val awarded = empty.award(0, new scala.util.Random(42))
+      (awarded.active.length mustEqual 1) and
+        (awarded.hand(0).length mustEqual 1) and
+        (awarded.hand(0).head.owner must beSome(0)) and
+        (awarded.deck.length mustEqual BananaDeck.cards.length - 1) and
+        (awarded.discard must beEmpty)
+    }
+
+    "not fabricate a deck when every existing card is held in a hand" in {
+      val held = BananaCards(Nil, List(card(1).copy(owner = Some(0))), Nil)
+      val awarded = held.award(1, new scala.util.Random(1))
+      (awarded.deck must beEmpty) and
+        (awarded.hand(1) must beEmpty) and
+        (awarded.hand(0).length mustEqual 1)
+    }
+
     "award one card per piece landing on a banana space" in {
       val deck = drawCards(5)
       val board = boardWith(0, BananaCards(deck, Nil, Nil))(

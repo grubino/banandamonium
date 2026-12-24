@@ -41,11 +41,19 @@ case class BananaCards(deck: List[BananaCard], active: List[BananaCard], discard
     * goes straight to the discard pile, so the deck stays finite.
     */
   def award(ownerId: Int, random: Random = new Random): BananaCards = {
-    val (drawn, afterDraw) = draw(random)
+    // Games created before the banana-card state was initialized can reach a
+    // banana space with an entirely empty card state. Seed a fresh starter
+    // deck in that case so the landing still awards a card; a genuinely
+    // exhausted game with cards held in hands is left untouched.
+    val source =
+      if (deck.isEmpty && active.isEmpty && discard.isEmpty)
+        copy(deck = BananaDeck.shuffled(random))
+      else this
+    val (drawn, afterDraw) = source.draw(random)
     drawn match {
       case Some(card) =>
         val plain = card.copy(owner = None)
-        if (handSize(ownerId) >= BananaCards.HandLimit) {
+        if (source.handSize(ownerId) >= BananaCards.HandLimit) {
           afterDraw.copy(discard = afterDraw.discard :+ plain)
         } else {
           afterDraw.copy(active = afterDraw.active :+ plain.copy(owner = Some(ownerId)))

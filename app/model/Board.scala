@@ -25,10 +25,31 @@ case class Board(gameId: String,
                  pieceMotions: List[PieceMotion] = Nil,
                  winnerId: Option[Int] = None,
                  createdAt: Option[Long] = None,
-                 updatedAt: Option[Long] = None) {
+                 updatedAt: Option[Long] = None,
+                 playerAccounts: List[String] = Nil) {
 
   private lazy val bananaSpaceSet: Set[(Int, Int)] =
     LayerGenerator.bananaCardSpaces(layers)
+
+  /** Resolve the seat index for an account name (new-style account mapping). */
+  def seatForAccount(accountId: String): Option[Int] = {
+    val index = playerAccounts.indexOf(accountId)
+    if (index >= 0) Some(index) else None
+  }
+
+  /**
+    * Seat-ordered account identifiers. New boards store them directly in
+    * `playerAccounts`; legacy boards fall back to resolving their seat tokens.
+    */
+  def resolvedAccounts(tokenNames: Map[String, String] = Map.empty): List[String] =
+    if (playerAccounts.nonEmpty) playerAccounts
+    else playerTokens.map(token => tokenNames.getOrElse(token, ""))
+
+  /** Resolved accounts with a display-safe fallback for unknown legacy seats. */
+  def accountIds(tokenNames: Map[String, String] = Map.empty): List[String] =
+    resolvedAccounts(tokenNames).map(name => if (name.nonEmpty) name else "Unknown player")
+
+  def joinedPlayerCount: Int = resolvedAccounts().length
 
   def isBananaCardSpace(layer: Int, place: Int): Boolean =
     bananaSpaceSet.contains((layer, place))

@@ -1,6 +1,6 @@
 package model
 
-import play.api.libs.json.{Format, JsResult, JsValue, Json}
+import play.api.libs.json.{Format, JsObject, JsResult, JsValue, Json}
 
 /**
  * Created by greg.rubino on 10/7/15.
@@ -16,8 +16,15 @@ object JsonFormatters {
   implicit val placeFormat: Format[Place] = Json.format[Place]
   // WithDefaultValues keeps boards stored before the card-state fields were
   // added readable: missing booleans/lists fall back to their case-class
-  // defaults instead of failing JSON validation.
-  implicit val boardFormat: Format[Board] = Json.using[Json.WithDefaultValues].format[Board]
+  // defaults instead of failing JSON validation. Seat ownership internals
+  // (`playerTokens`, `playerAccounts`) are never serialized to API clients.
+  private val baseBoardFormat: Format[Board] =
+    Json.using[Json.WithDefaultValues].format[Board]
+  implicit val boardFormat: Format[Board] = new Format[Board] {
+    override def reads(json: JsValue): JsResult[Board] = baseBoardFormat.reads(json)
+    override def writes(board: Board): JsValue =
+      baseBoardFormat.writes(board).as[JsObject] - "playerTokens" - "playerAccounts"
+  }
   implicit val diceRollsFormat: Format[DiceRolls] = Json.format[DiceRolls]
   implicit val gamePlayerFormat: Format[GamePlayer] = Json.format[GamePlayer]
   implicit val gameSummaryFormat: Format[GameSummary] = Json.format[GameSummary]

@@ -4,6 +4,7 @@ import { createBoardCollection } from './model.js';
 import { buildMoveWaypoints, directMotionWaypoints, entranceIndex } from './board-geometry.js';
 import { createMountainLayout, terrainHeightAt } from './board-layout-3d.js';
 import { BoardScene } from './board-scene.js';
+import { authHeaders, authorizedFetch, clearToken, redirectToLogin } from './api.js';
 
 const PLAYER_COLORS = [0xd1495b, 0x3a7ca5, 0x2e8b57, 0x7b61a8, 0xe07b39, 0x2a9d8f];
 const BANANA_HAND_LIMIT = 7;
@@ -498,7 +499,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       this._updateControls();
       this._setHint(`Playing ${card.name}…`);
       try {
-        const response = await fetch(`/card/${gameId}/${playerId}`, {
+        const response = await authorizedFetch(`/card/${gameId}/${playerId}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ cardId: card.id, targets: targetIds })
@@ -506,7 +507,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
         if (!response.ok) {
           throw new Error(`${response.status} ${await response.text()}`);
         }
-        await this.collection.fetch();
+        await this._fetchCollection();
       } catch (error) {
         alert('could not play card: ' + error.message);
         if (hadRoll && this.roll && this.roll.turnIndex === this.model.get('turnIndex')) {
@@ -530,11 +531,11 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       this._updateControls();
       this._setHint('Ending turn…');
       try {
-        const response = await fetch(`/endTurn/${gameId}/${playerId}`, { method: 'POST' });
+        const response = await authorizedFetch(`/endTurn/${gameId}/${playerId}`, { method: 'POST' });
         if (!response.ok) {
           throw new Error(`${response.status} ${await response.text()}`);
         }
-        await this.collection.fetch();
+        await this._fetchCollection();
       } catch (error) {
         alert('could not end turn: ' + error.message);
       } finally {
@@ -1072,13 +1073,13 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       this.claimingStuck = true;
       this._setHint('No legal moves — claiming a banana card…');
       try {
-        const response = await fetch(`/stuck/${gameId}/${playerId}`, { method: 'POST' });
+        const response = await authorizedFetch(`/stuck/${gameId}/${playerId}`, { method: 'POST' });
         if (!response.ok) {
           throw new Error(`${response.status} ${await response.text()}`);
         }
         this.turnNotice = 'No legal moves — you earned a banana card. Play it or end your turn.';
         this._clearMoveUI();
-        await this.collection.fetch();
+        await this._fetchCollection();
         this._updateControls();
         this._updateHint();
       } catch (error) {
@@ -1093,7 +1094,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     async _loadTurnOptions(roll) {
       if (this._isGameOver()) return;
       try {
-        const response = await fetch(`/moves/${gameId}/${playerId}`);
+        const response = await authorizedFetch(`/moves/${gameId}/${playerId}`);
         if (!response.ok) {
           throw new Error(`${response.status} ${await response.text()}`);
         }
@@ -1119,10 +1120,11 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
 
     async _restoreRolls() {
       if (this.restoringRolls || this._isGameOver() || this.roll || this.moveInProgress ||
-        this.pending || this._isAwaitingEndTurn()) return;
+        this.pending || this._isAwaitingEndTurn() ||
+        this.model.get('currentPlayer') !== playerId) return;
       this.restoringRolls = true;
       try {
-        const response = await fetch(`/rolls/${gameId}`);
+        const response = await authorizedFetch(`/rolls/${gameId}`);
         if (!response.ok) return;
         const rolls = await response.json();
         if (rolls &&
@@ -1149,7 +1151,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       const diceCount = this.model.get('diceCount') || 2;
       if (this.scene) this.scene.beginDiceRoll(diceCount);
       try {
-        const response = await fetch(`/roll/${gameId}/${playerId}`);
+        const response = await authorizedFetch(`/roll/${gameId}/${playerId}`);
         if (!response.ok) {
           throw new Error(`${response.status} ${await response.text()}`);
         }
@@ -1219,7 +1221,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     async _submitMoves(moves) {
       const turn = { playerIndex: playerId, gameId, moves, bananaCards: [] };
       try {
-        const response = await fetch(`/move/${gameId}/${playerId}`, {
+        const response = await authorizedFetch(`/move/${gameId}/${playerId}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(turn)
@@ -1228,7 +1230,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
           throw new Error(`${response.status} ${await response.text()}`);
         }
         this._clearMoveUI();
-        this.collection.fetch();
+        this._fetchCollection();
         return true;
       } catch (error) {
         alert('could not move: ' + error);
@@ -1236,6 +1238,18 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
         this._resetSpritesToModel();
         return false;
       }
+    },
+
+    _fetchCollection() {
+      return this.collection.fetch({
+        headers: authHeaders(),
+        error: (collection, xhr) => {
+          if (xhr && xhr.status === 401) {
+            clearToken();
+            redirectToLogin(window.location.pathname + window.location.search);
+          }
+        }
+      });
     },
 
     _onNewBoardState(newBoard) {
@@ -1639,7 +1653,17 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
   });
 
   const boards = createBoardCollection(gameId);
-  boards.fetch({
+  const fetchBoards = options => boards.fetch({
+    headers: authHeaders(),
+    error: (collection, xhr) => {
+      if (xhr && xhr.status === 401) {
+        clearToken();
+        redirectToLogin(window.location.pathname + window.location.search);
+      }
+    },
+    ...options
+  });
+  fetchBoards({
     success: collection => {
       const boardView = new BoardView({
         el: document.querySelector('#game-canvas'),
@@ -1649,5 +1673,5 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       boardView.render().catch(error => console.error(error));
     }
   });
-  setInterval(() => boards.fetch(), 1000);
+  setInterval(() => fetchBoards(), 1000);
 }

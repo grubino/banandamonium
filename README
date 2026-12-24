@@ -217,45 +217,60 @@ is defined in `app/model/BananaDeck.scala`.
 |--------|--------------------------|------|------------------------------------------|
 | POST   | /users                   | no   | Create a user `{name, password}`         |
 | POST   | /users/login             | no   | Log in `{userName, password}` -> `{token}` |
-| GET    | /users/me                | yes  | Current player `{name}`, used by the dashboard |
+| GET    | /users/me                | yes  | Current player `{name}`, used by the dashboard; refreshes the Play session cookie |
+| POST   | /users/logout            | no   | Clear the Play session cookie            |
 | GET    | /games/active            | yes  | Current user's unfinished games, latest state per game |
 | GET    | /games/search?q=         | yes  | Open joinable games filtered by game ID or player name |
 | GET    | /games/history           | yes  | Current user's finished games with winner summary |
 | GET    | /boards                  | yes  | All stored board states the caller participates in (legacy) |
 | GET    | /newBoard/:id            | yes  | Create a board (playerCount, diceCount, maxStack query params); 409 if the ID exists |
-| POST   | /boards/:id/join         | yes  | Join a board -> `{playerId}` (seat index); idempotent for returning players; rejects finished games |
-| GET    | /boards/:id              | no   | All stored board states for a game       |
-| GET    | /boards/:id/:turnIndex   | no   | One board state                          |
-| GET    | /roll/:id/:playerId      | no   | Roll dice for the current player         |
-| GET    | /rolls/:id               | no   | Latest dice roll (404 when none)         |
-| GET    | /moves/:id/:playerId     | no   | Legal turn options for the current rolls (includes `partial` and `stuck` flags) |
-| POST   | /move/:id/:playerId      | no   | Submit dice moves `{gameId, playerIndex, moves, bananaCards}` (partial moves award a card; pauses for End Turn if the player still holds cards) |
-| POST   | /stuck/:id/:playerId     | no   | Claim the automatic banana card when no legal move exists for the current roll |
-| POST   | /card/:id/:playerId      | no   | Play a held card `{cardId, targets: [monkeyId, ...]}` without consuming the roll |
-| POST   | /endTurn/:id/:playerId   | no   | End a paused post-move turn |
+| POST   | /boards/:id/join         | yes  | Join a board -> `{playerId}` (seat index); assigns account name to seat; idempotent; rejects finished games |
+| GET    | /boards/:id              | yes  | All stored board states for a game; participants only |
+| GET    | /boards/:id/:turnIndex   | yes  | One board state; participants only       |
+| GET    | /roll/:id/:playerId      | yes  | Roll dice for the current player; must own that seat |
+| GET    | /rolls/:id               | yes  | Latest dice roll for the active player; must own that seat |
+| GET    | /moves/:id/:playerId     | yes  | Legal turn options for the current rolls; must own that seat |
+| POST   | /move/:id/:playerId      | yes  | Submit dice moves `{gameId, playerIndex, moves, bananaCards}`; must own that seat; payload seats must match |
+| POST   | /stuck/:id/:playerId     | yes  | Claim the automatic banana card when no legal move exists; must own that seat |
+| POST   | /card/:id/:playerId      | yes  | Play a held card `{cardId, targets: [monkeyId, ...]}`; must own that seat |
+| POST   | /endTurn/:id/:playerId   | yes  | End a paused post-move turn; must own that seat |
 | GET    | /login, /signup          | no   | Account sign-in and registration pages   |
 | GET    | /dashboard               | no   | Dashboard shell (guarded client-side by the stored token) |
-| GET    | /play/:gameId/:playerId  | no   | Game page (playerId is the seat index)   |
-| DELETE | /boards/:id              | no   | Delete all data for a game               |
+| GET    | /play/:gameId/:playerId  | session | Game page; Play session cookie required and account must own the seat |
+| GET    | /logout                  | no   | Clear the Play session cookie and redirect to login |
+| DELETE | /boards/:id              | yes  | Delete all data for a game; creator/seat 0 only |
 | GET    | /healthcheck             | no   | Returns SUCCESS                          |
 
 Authentication uses the `Authorization` header, either a raw token or
-`Bearer <token>`. `/newBoard` records the creator's token as seat 0 in
-`playerTokens`, and `/boards/:id/join` appends further tokens as seats 1, 2, ...
-The dashboard stores the token in `localStorage` under `banandamonium.token`
-and sends it as `Bearer`; signing out clears only the browser copy because board
-seats still reference issued tokens. Signing in again keeps access to the same
-seats, and the dashboard summary endpoints (`/games/*`) resolve player names
-without exposing tokens. `/games/search` lists only open joinable games; your
-finished games are under `/games/history`, and `/games/active` returns one
-summary per unfinished game using the latest stored board state. Old boards
-without timestamps still work and show no timestamp.
+`Bearer <token>`. Board seats are mapped to **account names** in the seat-ordered
+`playerAccounts` list: `/newBoard` records the creator as seat 0 and
+`/boards/:id/join` appends further accounts as seats 1, 2, ... Account names
+are unique and are the account ID. Old boards that only have legacy
+`playerTokens` are still resolved by matching the caller’s `Player.tokens`; run
+the idempotent backfill to convert them:
 
-Roll and move are keyed by seat in the URL and intentionally unauthenticated,
-matching the original game design so the browser game page works without a
-login check. Board states include a transient `pieceMotions` list (`swap`,
-`slideUp`, `slideDown`) so the client can animate direct card transitions
-instead of walking pieces around the spiral.
+    docker exec -i banandamonium-mongo-1 mongosh --quiet banandamonium \
+      < scripts/backfill-player-accounts.js
+
+The dashboard stores the bearer token in `localStorage` under
+`banandamonium.token`; login also sets a signed, HttpOnly Play session cookie so
+the HTML `/play/:gameId/:playerId` navigation can be guarded. The game page
+redirects to login when unauthenticated and returns `403` when the signed-in
+account does not own the requested seat. All player actions (`/roll`, `/moves`,
+`/move`, `/stuck`, `/card`, `/endTurn`) require the bearer token and enforce
+seat ownership; board-state reads require participation, and `DELETE /boards/:id`
+is restricted to the creator. `GET /logout` or `POST /users/logout` clears the
+Play session cookie. Signing out does not revoke issued bearer tokens, so a
+player can sign in again and return to the same seats. Board JSON responses
+never include `playerTokens` or `playerAccounts`.
+
+The dashboard summary endpoints (`/games/*`) resolve account names without
+exposing tokens. `/games/search` lists only open joinable games; your finished
+games are under `/games/history`, and `/games/active` returns one summary per
+unfinished game using the latest stored board state. Old boards without
+timestamps still work and show no timestamp. Board states include a transient
+`pieceMotions` list (`swap`, `slideUp`, `slideDown`) so the client can animate
+direct card transitions instead of walking pieces around the spiral.
 
 ## Tests
 
@@ -264,8 +279,8 @@ instead of walking pieces around the spiral.
 
 `BoardSpec` covers the game rules (including legal turn-option enumeration);
 `WinConditionSpec` covers filling and locking the summit for victory;
-`GameSummarySpec` covers dashboard status, seat/name resolution and old-board
-winner fallback;
+`GameSummarySpec` covers dashboard status, account/legacy seat resolution and
+old-board winner fallback;
 `BananaCardSpec` covers banana-space placement, award rules (stacks, stomps,
 swaps, slides, parked pieces), the 7-card hand limit, deck/discard cycling, card
 target validation, and MonkeyTalk regressions; `ApplicationSpec` exercises the

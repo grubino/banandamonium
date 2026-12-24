@@ -173,6 +173,10 @@ if (form) {
 }
 
 async function redirectIfAlreadySignedIn() {
+  if (new URLSearchParams(window.location.search).get('logout') === '1') {
+    clearToken();
+    return;
+  }
   if (!getToken()) return;
   try {
     await apiFetch('/users/me');

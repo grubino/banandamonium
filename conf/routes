@@ -9,6 +9,8 @@ GET     /signup                     controllers.Banandamonium.signupView
 GET     /dashboard                  controllers.Banandamonium.dashboardView
 GET     /mainMenu                   controllers.Banandamonium.mainMenuRedirect
 GET     /users/me                   controllers.Banandamonium.me
+POST    /users/logout               controllers.Banandamonium.logout
+GET     /logout                     controllers.Banandamonium.logoutRedirect
 GET     /games/active               controllers.Banandamonium.activeGames
 GET     /games/history              controllers.Banandamonium.gameHistory
 GET     /games/search               controllers.Banandamonium.searchGames(q: String ?= "")

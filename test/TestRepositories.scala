@@ -67,6 +67,14 @@ class InMemoryBoardRepository extends BoardRepository {
       boardStates.filter(b => b.playerTokens.exists(tokens.contains))
         .sortBy(_.stateIndex).reverse.toList)
 
+  private def matchesAccount(board: Board, accountId: String, legacyTokens: List[String]): Boolean =
+    board.playerAccounts.contains(accountId) || board.playerTokens.exists(legacyTokens.contains)
+
+  override def boardsForAccounts(accountId: String, legacyTokens: List[String]): Future[List[Board]] =
+    Future.successful(
+      boardStates.filter(b => matchesAccount(b, accountId, legacyTokens))
+        .sortBy(_.stateIndex).reverse.toList)
+
   private def latest(games: List[Board]): List[Board] =
     games.groupBy(_.gameId).values
       .flatMap(_.sortBy(b => (b.stateIndex, b.turnIndex)).lastOption)
@@ -75,6 +83,10 @@ class InMemoryBoardRepository extends BoardRepository {
   override def latestBoardsForTokens(tokens: List[String]): Future[List[Board]] =
     Future.successful(latest(
       boardStates.filter(b => b.playerTokens.exists(tokens.contains)).toList))
+
+  override def latestBoardsForAccounts(accountId: String, legacyTokens: List[String]): Future[List[Board]] =
+    Future.successful(latest(
+      boardStates.filter(b => matchesAccount(b, accountId, legacyTokens)).toList))
 
   override def latestBoards(): Future[List[Board]] =
     Future.successful(latest(boardStates.toList))
@@ -87,6 +99,14 @@ class InMemoryBoardRepository extends BoardRepository {
         boardStates(i) = board.copy(
           playerTokens = if (board.playerTokens.contains(token)) board.playerTokens else board.playerTokens :+ token,
           updatedAt = now)
+      }
+    }
+
+  override def setPlayerAccounts(gameId: String, accounts: List[String]): Future[Unit] =
+    Future.successful {
+      val now = Some(System.currentTimeMillis())
+      for (i <- boardStates.indices if boardStates(i).gameId == gameId) {
+        boardStates(i) = boardStates(i).copy(playerAccounts = accounts, updatedAt = now)
       }
     }
 

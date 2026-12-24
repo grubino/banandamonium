@@ -1,5 +1,7 @@
 package controllers
 
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.UUID
 import javax.inject.Inject
 
@@ -31,6 +33,59 @@ class Banandamonium @Inject() (
   // Changes on every server start so asset URLs bust browser caches.
   private val buildId: String = System.currentTimeMillis().toString
 
+  // --- seat ownership / legacy compatibility --------------------------------
+
+  private def seatForPlayer(board: Board, player: Player): Option[Int] =
+    if (board.playerAccounts.nonEmpty) {
+      board.seatForAccount(player.name)
+    } else {
+      val index = board.playerTokens.indexWhere(player.tokens.contains)
+      if (index >= 0) Some(index) else None
+    }
+
+  private def authorizeSeat(board: Board, player: Player, playerId: Int): Either[Result, Unit] =
+    if (playerId < 0 || playerId >= board.playerCount) {
+      Left(BadRequest("invalid player index"))
+    } else {
+      seatForPlayer(board, player) match {
+        case Some(seat) if seat == playerId => Right(())
+        case _ => Left(Forbidden("you are not seated at player " + playerId))
+      }
+    }
+
+  private def participates(board: Board, player: Player): Boolean =
+    seatForPlayer(board, player).isDefined
+
+  /** Resolve seat accounts for a legacy board, returning blanks for unknown seats. */
+  private def resolveBoardAccounts(board: Board): Future[List[String]] =
+    if (board.playerAccounts.nonEmpty) Future.successful(board.playerAccounts)
+    else if (board.playerTokens.isEmpty) Future.successful(Nil)
+    else players.namesForTokens(board.playerTokens).map { names =>
+      board.playerTokens.map(token => names.getOrElse(token, ""))
+    }
+
+  private def resolveLegacyTokenNames(boardsList: List[Board]): Future[Map[String, String]] = {
+    val tokens = boardsList.filter(_.playerAccounts.isEmpty).flatMap(_.playerTokens).distinct
+    players.namesForTokens(tokens)
+  }
+
+  private def withSeatBoard(id: String, player: Player, playerId: Int)
+                           (body: Board => Future[Result]): Future[Result] =
+    boards.currentBoard(id).flatMap {
+      case None => Future.successful(NotFound("board " + id + " doesn't exist"))
+      case Some(board) =>
+        authorizeSeat(board, player, playerId) match {
+          case Left(result) => Future.successful(result)
+          case Right(_) => body(board)
+        }
+    }
+
+  private def sessionPlayer(request: RequestHeader): Future[Option[Player]] =
+    request.session.get("token").map(_.trim).filter(_.nonEmpty) match {
+      case Some(token) => players.findByToken(token)
+      case None => Future.successful(None)
+    }
+
   // --- users ----------------------------------------------------------------
 
   def createUser: Action[JsValue] = Action.async(parse.json) { implicit request =>
@@ -56,7 +111,9 @@ class Banandamonium @Inject() (
           val verified = BCrypt.verifyer().verify(login.password.toCharArray, player.passwordHash).verified
           if (verified) {
             val token = UUID.randomUUID().toString
-            players.addToken(player.name, token).map(_ => Ok(Json.obj("token" -> token)))
+            players.addToken(player.name, token).map { _ =>
+              Ok(Json.obj("token" -> token)).withSession("token" -> token)
+            }
           } else {
             Future.successful(Unauthorized)
           }
@@ -65,6 +122,14 @@ class Banandamonium @Inject() (
     ).recover {
       case e: Throwable => InternalServerError(Json.obj("error" -> e.getMessage))
     }
+  }
+
+  def logout: Action[AnyContent] = Action {
+    Ok(Json.obj("ok" -> true)).withNewSession
+  }
+
+  def logoutRedirect: Action[AnyContent] = Action {
+    Redirect("/login?logout=1").withNewSession
   }
 
   // --- boards ---------------------------------------------------------------
@@ -78,7 +143,7 @@ class Banandamonium @Inject() (
           val now = System.currentTimeMillis()
           val newBoard = Board(
             gameId = id,
-            playerTokens = List(request.token),
+            playerTokens = Nil,
             layers = LayerGenerator.generateLayers(playerCount),
             monkeyStarts = MonkeyStartGenerator.generateMonkeyStarts(playerCount, 7),
             maxStack = maxStack,
@@ -88,7 +153,8 @@ class Banandamonium @Inject() (
             playerCount = playerCount,
             bananaCards = BananaCards.initial(BananaDeck.shuffled()),
             createdAt = Some(now),
-            updatedAt = Some(now))
+            updatedAt = Some(now),
+            playerAccounts = List(request.player.name))
           boards.insertBoard(newBoard).map(_ => Created(Json.toJson(newBoard)))
       }
     }
@@ -97,26 +163,30 @@ class Banandamonium @Inject() (
     boards.currentBoard(id).flatMap {
       case None => Future.successful(NotFound("board " + id + " doesn't exist"))
       case Some(board) =>
-        val existingSeat = board.playerTokens.indexWhere(request.player.tokens.contains)
-        if (existingSeat >= 0) {
-          Future.successful(Ok(Json.obj("playerId" -> existingSeat)))
-        } else if (board.hasWinner) {
-          Future.successful(Conflict(Json.obj("error" -> "game is already finished")))
-        } else if (board.playerTokens.length >= board.playerCount) {
-          Future.successful(Conflict(Json.obj("error" -> "board is full")))
-        } else {
-          val seat = board.playerTokens.length
-          boards.addPlayerToken(id, request.token).map(_ => Ok(Json.obj("playerId" -> seat)))
+        resolveBoardAccounts(board).flatMap { accounts =>
+          val existingSeat = accounts.indexOf(request.player.name)
+          if (existingSeat >= 0) {
+            Future.successful(Ok(Json.obj("playerId" -> existingSeat)))
+          } else if (board.hasWinner) {
+            Future.successful(Conflict(Json.obj("error" -> "game is already finished")))
+          } else if (accounts.length >= board.playerCount) {
+            Future.successful(Conflict(Json.obj("error" -> "board is full")))
+          } else {
+            val seat = accounts.length
+            boards.setPlayerAccounts(id, accounts :+ request.player.name)
+              .map(_ => Ok(Json.obj("playerId" -> seat)))
+          }
         }
     }
   }
 
   def getTokenBoards: Action[AnyContent] = Authenticated.async { implicit request =>
-    boards.boardsForTokens(request.player.tokens).map(bs => Ok(Json.toJson(bs)))
+    boards.boardsForAccounts(request.player.name, request.player.tokens)
+      .map(bs => Ok(Json.toJson(bs)))
   }
 
   def me: Action[AnyContent] = Authenticated { implicit request =>
-    Ok(Json.obj("name" -> request.player.name))
+    Ok(Json.obj("name" -> request.player.name)).withSession("token" -> request.token)
   }
 
   private def sortedSummaries(summaries: List[GameSummary]): List[GameSummary] =
@@ -127,11 +197,10 @@ class Banandamonium @Inject() (
     }
 
   def activeGames: Action[AnyContent] = Authenticated.async { implicit request =>
-    boards.latestBoardsForTokens(request.player.tokens).flatMap { latest =>
-      val callerTokens = request.player.tokens.toSet
-      players.namesForTokens(latest.flatMap(_.playerTokens).distinct).map { names =>
+    boards.latestBoardsForAccounts(request.player.name, request.player.tokens).flatMap { latest =>
+      resolveLegacyTokenNames(latest).map { names =>
         val summaries = latest
-          .map(GameSummary.fromBoard(_, callerTokens, names))
+          .map(GameSummary.fromBoard(_, Set(request.player.name), names))
           .filter(s => s.status != GameSummary.Finished && s.yourSeat.isDefined)
         Ok(Json.toJson(sortedSummaries(summaries)))
       }
@@ -139,11 +208,10 @@ class Banandamonium @Inject() (
   }
 
   def gameHistory: Action[AnyContent] = Authenticated.async { implicit request =>
-    boards.latestBoardsForTokens(request.player.tokens).flatMap { latest =>
-      val callerTokens = request.player.tokens.toSet
-      players.namesForTokens(latest.flatMap(_.playerTokens).distinct).map { names =>
+    boards.latestBoardsForAccounts(request.player.name, request.player.tokens).flatMap { latest =>
+      resolveLegacyTokenNames(latest).map { names =>
         val summaries = latest
-          .map(GameSummary.fromBoard(_, callerTokens, names))
+          .map(GameSummary.fromBoard(_, Set(request.player.name), names))
           .filter(s => s.status == GameSummary.Finished && s.yourSeat.isDefined)
         Ok(Json.toJson(sortedSummaries(summaries)))
       }
@@ -152,16 +220,15 @@ class Banandamonium @Inject() (
 
   def searchGames(q: String): Action[AnyContent] = Authenticated.async { implicit request =>
     boards.latestBoards().flatMap { latest =>
-      val callerTokens = request.player.tokens.toSet
       val joinable = latest.filter { board =>
         !board.hasWinner &&
-          board.playerTokens.length < board.playerCount &&
-          !board.playerTokens.exists(callerTokens.contains)
+          board.joinedPlayerCount < board.playerCount &&
+          !participates(board, request.player)
       }
-      players.namesForTokens(joinable.flatMap(_.playerTokens).distinct).map { names =>
+      resolveLegacyTokenNames(joinable).map { names =>
         val needle = Option(q).getOrElse("").trim.toLowerCase
         val summaries = joinable
-          .map(GameSummary.fromBoard(_, callerTokens, names))
+          .map(GameSummary.fromBoard(_, Set(request.player.name), names))
           .filter(s => s.status == GameSummary.Open)
           .filter { summary =>
             needle.isEmpty ||
@@ -176,16 +243,15 @@ class Banandamonium @Inject() (
   private def newRoll(gameId: String, turnIndex: Int, diceCount: Int): DiceRolls =
     DiceRolls(gameId, turnIndex, List.fill(diceCount)(Random.nextInt(6) + 1))
 
-  def roll(id: String, playerId: Int): Action[AnyContent] = Action.async { implicit request =>
-    boards.currentBoard(id).flatMap {
-      case None => Future.successful(NotFound("board " + id + " doesn't exist"))
-      case Some(board) if board.hasWinner =>
+  def roll(id: String, playerId: Int): Action[AnyContent] = Authenticated.async { implicit request =>
+    withSeatBoard(id, request.player, playerId) { board =>
+      if (board.hasWinner) {
         Future.successful(BadRequest("game is already won"))
-      case Some(board) if board.currentPlayer != playerId =>
+      } else if (board.currentPlayer != playerId) {
         Future.successful(BadRequest("out of turn"))
-      case Some(board) if board.awaitingEndTurn =>
+      } else if (board.awaitingEndTurn) {
         Future.successful(BadRequest("turn is awaiting end"))
-      case Some(board) =>
+      } else {
         boards.currentRolls(id).flatMap {
           case Some(existing) if existing.turnIndex == board.turnIndex =>
             Future.successful(Ok(Json.toJson(existing)))
@@ -193,151 +259,212 @@ class Banandamonium @Inject() (
             val rolls = newRoll(id, board.turnIndex, board.diceCount)
             boards.insertRolls(rolls).map(_ => Created(Json.toJson(rolls)))
         }
+      }
     }.recover {
       case e: Throwable => InternalServerError("could not roll: " + e.getMessage)
     }
   }
 
-  def move(id: String, playerId: Int): Action[JsValue] = Action.async(parse.json) { implicit request =>
-    request.body.validate[Turn].fold(
-      _ => Future.successful(BadRequest("invalid move object")),
-      turn => {
-        (boards.currentBoard(id) zip boards.currentRolls(id)).flatMap {
-          case (Some(board), _) if board.hasWinner =>
-            Future.successful(BadRequest("game is already won"))
-          case (Some(board), Some(rolls)) if board.awaitingEndTurn =>
-            Future.successful(BadRequest("turn is awaiting end"))
-          case (Some(board), Some(rolls)) if board.currentPlayer != playerId =>
-            Future.successful(BadRequest("out of turn"))
-          case (Some(board), Some(rolls)) if rolls.turnIndex != board.turnIndex =>
-            Future.successful(BadRequest("no rolls found for this turn"))
-          case (Some(board), Some(rolls)) =>
-            val newBoard = board.consumeDiceOrPause(turn.moves, rolls.diceRolls).withNextState
-            val storedTurn = turn.copy(turnIndex = Some(board.turnIndex))
-            boards.insertBoard(newBoard).zip(boards.insertTurn(storedTurn)).map(_ => Ok(Json.toJson(turn)))
-          case (Some(_), None) =>
-            Future.failed(new IllegalStateException("no rolls found"))
-          case (None, _) =>
-            Future.failed(new IllegalAccessException("no board found"))
-        }.recover {
-          case e: Throwable => BadRequest("could not advance board: " + e.getMessage)
+  def move(id: String, playerId: Int): Action[JsValue] =
+    Authenticated.async(parse.json) { implicit request =>
+      request.body.validate[Turn].fold(
+        _ => Future.successful(BadRequest("invalid move object")),
+        turn => {
+          if (turn.playerIndex != playerId || turn.moves.exists(_.playerId != playerId)) {
+            Future.successful(BadRequest("move payload does not match player seat"))
+          } else {
+            withSeatBoard(id, request.player, playerId) { board =>
+              if (board.hasWinner) {
+                Future.successful(BadRequest("game is already won"))
+              } else if (board.awaitingEndTurn) {
+                Future.successful(BadRequest("turn is awaiting end"))
+              } else if (board.currentPlayer != playerId) {
+                Future.successful(BadRequest("out of turn"))
+              } else {
+                boards.currentRolls(id).flatMap {
+                  case None =>
+                    Future.failed(new IllegalStateException("no rolls found"))
+                  case Some(rolls) if rolls.turnIndex != board.turnIndex =>
+                    Future.successful(BadRequest("no rolls found for this turn"))
+                  case Some(rolls) =>
+                    val newBoard = board.consumeDiceOrPause(turn.moves, rolls.diceRolls).withNextState
+                    val storedTurn = turn.copy(turnIndex = Some(board.turnIndex))
+                    boards.insertBoard(newBoard).zip(boards.insertTurn(storedTurn))
+                      .map(_ => Ok(Json.toJson(turn)))
+                }
+              }
+            }.recover {
+              case e: Throwable => BadRequest("could not advance board: " + e.getMessage)
+            }
+          }
         }
-      }
-    )
-  }
-
-  def claimStuck(id: String, playerId: Int): Action[AnyContent] = Action.async { _ =>
-    (boards.currentBoard(id) zip boards.currentRolls(id)).flatMap {
-      case (None, _) =>
-        Future.successful(NotFound("board " + id + " doesn't exist"))
-      case (Some(board), _) if board.hasWinner =>
-        Future.successful(BadRequest("game is already won"))
-      case (Some(board), _) if board.currentPlayer != playerId =>
-        Future.successful(BadRequest("out of turn"))
-      case (Some(board), _) if board.awaitingEndTurn =>
-        Future.successful(BadRequest("turn is awaiting end"))
-      case (Some(_), None) =>
-        Future.successful(BadRequest("no rolls found for this turn"))
-      case (Some(board), Some(rolls)) if rolls.turnIndex != board.turnIndex =>
-        Future.successful(BadRequest("no rolls found for this turn"))
-      case (Some(board), Some(rolls)) =>
-        try {
-          val stored = board.claimStuckRoll(rolls.diceRolls).withNextState
-          boards.insertBoard(stored).map(_ => Ok(Json.toJson(stored)))
-        } catch {
-          case e: Throwable =>
-            Future.successful(BadRequest("could not award stuck banana card: " + e.getMessage))
-        }
+      )
     }
-  }
 
-  def playCard(id: String, playerId: Int): Action[JsValue] = Action.async(parse.json) { implicit request =>
-    request.body.validate[BananaCardPlay].fold(
-      _ => Future.successful(BadRequest("invalid card play object")),
-      play => {
-        boards.currentBoard(id).flatMap {
-          case None => Future.successful(NotFound("board " + id + " doesn't exist"))
-          case Some(board) if board.hasWinner =>
-            Future.successful(BadRequest("game is already won"))
-          case Some(board) if board.currentPlayer != playerId =>
-            Future.successful(BadRequest("out of turn"))
-          case Some(board) =>
+  def claimStuck(id: String, playerId: Int): Action[AnyContent] = Authenticated.async { implicit request =>
+    withSeatBoard(id, request.player, playerId) { board =>
+      if (board.hasWinner) {
+        Future.successful(BadRequest("game is already won"))
+      } else if (board.currentPlayer != playerId) {
+        Future.successful(BadRequest("out of turn"))
+      } else if (board.awaitingEndTurn) {
+        Future.successful(BadRequest("turn is awaiting end"))
+      } else {
+        boards.currentRolls(id).flatMap {
+          case None => Future.successful(BadRequest("no rolls found for this turn"))
+          case Some(rolls) if rolls.turnIndex != board.turnIndex =>
+            Future.successful(BadRequest("no rolls found for this turn"))
+          case Some(rolls) =>
             try {
-              val played = board.playBananaCard(playerId, play.cardId, play.targets)
-              val finalized =
-                if (played.awaitingEndTurn && played.bananaCards.hand(playerId).isEmpty) played.finishTurn()
-                else played
-              val stored = finalized.withNextState
+              val stored = board.claimStuckRoll(rolls.diceRolls).withNextState
               boards.insertBoard(stored).map(_ => Ok(Json.toJson(stored)))
             } catch {
-              case e: Throwable => Future.successful(BadRequest("could not play card: " + e.getMessage))
+              case e: Throwable =>
+                Future.successful(BadRequest("could not award stuck banana card: " + e.getMessage))
             }
         }
-      })
+      }
+    }
   }
 
-  def endTurn(id: String, playerId: Int): Action[AnyContent] = Action.async { _ =>
-    boards.currentBoard(id).flatMap {
-      case None => Future.successful(NotFound("board " + id + " doesn't exist"))
-      case Some(board) if board.hasWinner =>
+  def playCard(id: String, playerId: Int): Action[JsValue] =
+    Authenticated.async(parse.json) { implicit request =>
+      request.body.validate[BananaCardPlay].fold(
+        _ => Future.successful(BadRequest("invalid card play object")),
+        play => {
+          withSeatBoard(id, request.player, playerId) { board =>
+            if (board.hasWinner) {
+              Future.successful(BadRequest("game is already won"))
+            } else if (board.currentPlayer != playerId) {
+              Future.successful(BadRequest("out of turn"))
+            } else {
+              try {
+                val played = board.playBananaCard(playerId, play.cardId, play.targets)
+                val finalized =
+                  if (played.awaitingEndTurn && played.bananaCards.hand(playerId).isEmpty) played.finishTurn()
+                  else played
+                val stored = finalized.withNextState
+                boards.insertBoard(stored).map(_ => Ok(Json.toJson(stored)))
+              } catch {
+                case e: Throwable => Future.successful(BadRequest("could not play card: " + e.getMessage))
+              }
+            }
+          }
+        })
+    }
+
+  def endTurn(id: String, playerId: Int): Action[AnyContent] = Authenticated.async { implicit request =>
+    withSeatBoard(id, request.player, playerId) { board =>
+      if (board.hasWinner) {
         Future.successful(BadRequest("game is already won"))
-      case Some(board) if board.currentPlayer != playerId =>
+      } else if (board.currentPlayer != playerId) {
         Future.successful(BadRequest("out of turn"))
-      case Some(board) if !board.awaitingEndTurn =>
+      } else if (!board.awaitingEndTurn) {
         Future.successful(BadRequest("turn is not awaiting end"))
-      case Some(board) =>
+      } else {
         val stored = board.finishTurn().withNextState
         boards.insertBoard(stored).map(_ => Ok(Json.toJson(stored)))
+      }
     }
   }
 
-  def getRolls(id: String): Action[AnyContent] = Action.async { _ =>
-    boards.currentRolls(id).map {
-      case Some(rolls) => Ok(Json.toJson(rolls))
-      case None => NotFound(Json.obj("error" -> "no rolls found"))
-    }
-  }
-
-  def getMoves(id: String, playerId: Int): Action[AnyContent] = Action.async { implicit request =>
-    (boards.currentBoard(id) zip boards.currentRolls(id)).flatMap {
-      case (Some(board), _) if board.hasWinner =>
-        Future.successful(BadRequest("game is already won"))
-      case (Some(board), Some(rolls)) if rolls.turnIndex == board.turnIndex =>
-        if (board.awaitingEndTurn) {
-          Future.successful(BadRequest("turn is awaiting end"))
-        } else if (board.currentPlayer != playerId) {
-          Future.successful(BadRequest("out of turn"))
-        } else {
-          Future.successful(Ok(Json.toJson(board.possibleTurnOptions(playerId, rolls.diceRolls))))
+  def getRolls(id: String): Action[AnyContent] = Authenticated.async { implicit request =>
+    boards.currentBoard(id).flatMap {
+      case None => Future.successful(NotFound("board " + id + " doesn't exist"))
+      case Some(board) =>
+        seatForPlayer(board, request.player) match {
+          case Some(seat) if seat == board.currentPlayer =>
+            boards.currentRolls(id).map {
+              case Some(rolls) => Ok(Json.toJson(rolls))
+              case None => NotFound(Json.obj("error" -> "no rolls found"))
+            }
+          case _ => Future.successful(Forbidden("you are not the active player"))
         }
-      case (Some(board), _) if board.awaitingEndTurn =>
-        Future.successful(BadRequest("turn is awaiting end"))
-      case (Some(_), _) => Future.successful(BadRequest("no rolls found"))
-      case (None, _) => Future.successful(NotFound("board " + id + " doesn't exist"))
+    }
+  }
+
+  def getMoves(id: String, playerId: Int): Action[AnyContent] = Authenticated.async { implicit request =>
+    withSeatBoard(id, request.player, playerId) { board =>
+      if (board.hasWinner) {
+        Future.successful(BadRequest("game is already won"))
+      } else {
+        boards.currentRolls(id).flatMap {
+          case Some(rolls) if rolls.turnIndex == board.turnIndex =>
+            if (board.awaitingEndTurn) {
+              Future.successful(BadRequest("turn is awaiting end"))
+            } else if (board.currentPlayer != playerId) {
+              Future.successful(BadRequest("out of turn"))
+            } else {
+              Future.successful(Ok(Json.toJson(board.possibleTurnOptions(playerId, rolls.diceRolls))))
+            }
+          case _ if board.awaitingEndTurn =>
+            Future.successful(BadRequest("turn is awaiting end"))
+          case _ => Future.successful(BadRequest("no rolls found"))
+        }
+      }
     }.recover {
       case e: Throwable => InternalServerError(Json.obj("error" -> e.getMessage))
     }
   }
 
-  def getBoard(id: String, turnIndex: Int): Action[AnyContent] = Action.async { _ =>
-    boards.boardAtTurn(id, turnIndex).map {
-      case Some(b) => Ok(Json.toJson(b))
-      case None => NotFound("board " + id + " at turn " + turnIndex + " not found")
+  def getBoard(id: String, turnIndex: Int): Action[AnyContent] = Authenticated.async { implicit request =>
+    boards.currentBoard(id).flatMap {
+      case None =>
+        Future.successful(NotFound("board " + id + " at turn " + turnIndex + " not found"))
+      case Some(current) if !participates(current, request.player) =>
+        Future.successful(Forbidden("you are not a participant in board " + id))
+      case Some(_) =>
+        boards.boardAtTurn(id, turnIndex).map {
+          case Some(b) => Ok(Json.toJson(b))
+          case None => NotFound("board " + id + " at turn " + turnIndex + " not found")
+        }
     }
   }
 
-  def getBoards(id: String): Action[AnyContent] = Action.async { _ =>
-    boards.allBoards(id).map(bs => Ok(Json.toJson(bs)))
+  def getBoards(id: String): Action[AnyContent] = Authenticated.async { implicit request =>
+    boards.currentBoard(id).flatMap {
+      case None => Future.successful(NotFound("board " + id + " doesn't exist"))
+      case Some(current) if !participates(current, request.player) =>
+        Future.successful(Forbidden("you are not a participant in board " + id))
+      case Some(_) =>
+        boards.allBoards(id).map(bs => Ok(Json.toJson(bs)))
+    }
   }
 
-  def dropBoard(id: String): Action[AnyContent] = Action.async { _ =>
-    boards.dropGame(id).map(_ => NoContent)
+  def dropBoard(id: String): Action[AnyContent] = Authenticated.async { implicit request =>
+    boards.currentBoard(id).flatMap {
+      case None => Future.successful(NotFound("board " + id + " doesn't exist"))
+      case Some(board) =>
+        seatForPlayer(board, request.player) match {
+          case Some(0) => boards.dropGame(id).map(_ => NoContent)
+          case _ => Future.successful(Forbidden("only the game creator can delete this game"))
+        }
+    }
   }
 
   // --- views / misc ---------------------------------------------------------
 
-  def index(gameId: String, playerId: Int): Action[AnyContent] = Action {
-    Ok(views.html.banandamonium(gameId, playerId, environment.mode == Mode.Dev, buildId))
+  def index(gameId: String, playerId: Int): Action[AnyContent] = Action.async { implicit request =>
+    sessionPlayer(request).flatMap {
+      case None =>
+        val next = URLEncoder.encode(request.uri, StandardCharsets.UTF_8)
+        Future.successful(Redirect("/login?next=" + next))
+      case Some(player) =>
+        boards.currentBoard(gameId).flatMap {
+          case None => Future.successful(NotFound("board " + gameId + " doesn't exist"))
+          case Some(board) if playerId < 0 || playerId >= board.playerCount =>
+            Future.successful(BadRequest("invalid player index"))
+          case Some(board) =>
+            seatForPlayer(board, player) match {
+              case Some(seat) if seat == playerId =>
+                Future.successful(Ok(views.html.banandamonium(
+                  gameId, playerId, environment.mode == Mode.Dev, buildId)))
+              case _ =>
+                Future.successful(Forbidden(views.html.forbidden(
+                  gameId, playerId, environment.mode == Mode.Dev, buildId)))
+            }
+        }
+    }
   }
 
   private def authView(mode: String): Action[AnyContent] =

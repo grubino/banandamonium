@@ -452,7 +452,12 @@ function closeNewGameDialog() {
 
 function bindEvents() {
   if (logoutButton) {
-    logoutButton.addEventListener('click', () => {
+    logoutButton.addEventListener('click', async () => {
+      try {
+        await apiFetch('/users/logout', { method: 'POST' });
+      } catch {
+        // Clearing the local token still signs this browser out.
+      }
       clearToken();
       window.location.assign('/login');
     });

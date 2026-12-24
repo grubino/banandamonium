@@ -1,0 +1,28 @@
+@(gameId: String, playerId: Int, devMode: Boolean, buildId: String)
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Not your seat · Banandamonium</title>
+    <link rel="icon" type="image/png" href="@routes.Assets.at("images/favicon.png")">
+    <link href="@routes.Assets.at("stylesheets/account.css")?v=@buildId" rel="stylesheet"/>
+  </head>
+  <body class="account-page auth-page">
+    <main class="forbidden-wrap">
+      <section class="auth-card forbidden-card" aria-labelledby="forbidden-title">
+        <p class="eyebrow eyebrow-dark">Seat locked</p>
+        <h1 id="forbidden-title">That isn’t your seat</h1>
+        <p class="forbidden-copy">
+          Seat @(playerId + 1) in game <strong>@gameId</strong> belongs to another account.
+          You can only control the seat your account joined.
+        </p>
+        <div class="forbidden-actions">
+          <a class="button button-primary" href="/dashboard">Back to dashboard</a>
+          <a class="button button-ghost" href="/logout">Sign in as another player</a>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

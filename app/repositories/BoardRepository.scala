@@ -7,7 +7,7 @@ import org.mongodb.scala._
 import org.mongodb.scala.bson.conversions.Bson
 import org.mongodb.scala.model.Aggregates
 import org.mongodb.scala.model.BsonField
-import org.mongodb.scala.model.Filters.{and, equal, in}
+import org.mongodb.scala.model.Filters.{and, equal, in, or}
 import org.mongodb.scala.model.Sorts.{ascending, descending, orderBy}
 import org.mongodb.scala.model.Updates.{addToSet, combine, set}
 
@@ -22,16 +22,25 @@ trait BoardRepository {
 
   def insertBoard(board: Board): Future[Unit]
 
-  /** Boards where any of the given player tokens participates. */
+  /** Boards where any of the given player tokens participates (legacy). */
   def boardsForTokens(tokens: List[String]): Future[List[Board]]
 
-  /** Latest stored state for each game the given player tokens participate in. */
+  /** Boards where the account (or a legacy seat token) participates. */
+  def boardsForAccounts(accountId: String, legacyTokens: List[String]): Future[List[Board]]
+
+  /** Latest stored state for each game the given player tokens participate in (legacy). */
   def latestBoardsForTokens(tokens: List[String]): Future[List[Board]]
+
+  /** Latest stored state for each game the account (or legacy tokens) participates in. */
+  def latestBoardsForAccounts(accountId: String, legacyTokens: List[String]): Future[List[Board]]
 
   /** Latest stored state for every game. */
   def latestBoards(): Future[List[Board]]
 
   def addPlayerToken(gameId: String, token: String): Future[Unit]
+
+  /** Replace the seat-ordered account mapping on every stored state of a game. */
+  def setPlayerAccounts(gameId: String, accounts: List[String]): Future[Unit]
 
   def currentRolls(gameId: String): Future[Option[DiceRolls]]
 
@@ -74,6 +83,15 @@ class MongoBoardRepository @Inject() (mongo: MongoSupport)(implicit ec: Executio
       .sort(orderBy(descending("stateIndex"), descending("turnIndex")))
       .toFuture().map(_.toList)
 
+  private def accountFilter(accountId: String, legacyTokens: List[String]): Bson =
+    if (legacyTokens.isEmpty) in("playerAccounts", accountId)
+    else or(in("playerAccounts", accountId), in("playerTokens", legacyTokens: _*))
+
+  override def boardsForAccounts(accountId: String, legacyTokens: List[String]): Future[List[Board]] =
+    boards.find(accountFilter(accountId, legacyTokens))
+      .sort(orderBy(descending("stateIndex"), descending("turnIndex")))
+      .toFuture().map(_.toList)
+
   private val latestBoardPipeline: List[Bson] = List(
     Aggregates.sort(orderBy(ascending("gameId"), descending("stateIndex"), descending("turnIndex"))),
     Aggregates.group("$gameId",
@@ -87,6 +105,11 @@ class MongoBoardRepository @Inject() (mongo: MongoSupport)(implicit ec: Executio
       Aggregates.`match`(in("playerTokens", tokens: _*)) :: latestBoardPipeline
     ).toFuture().map(_.toList)
 
+  override def latestBoardsForAccounts(accountId: String, legacyTokens: List[String]): Future[List[Board]] =
+    boards.aggregate(
+      Aggregates.`match`(accountFilter(accountId, legacyTokens)) :: latestBoardPipeline
+    ).toFuture().map(_.toList)
+
   override def latestBoards(): Future[List[Board]] =
     boards.aggregate(latestBoardPipeline).toFuture().map(_.toList)
 
@@ -94,6 +117,12 @@ class MongoBoardRepository @Inject() (mongo: MongoSupport)(implicit ec: Executio
     boards.updateMany(
       equal("gameId", gameId),
       combine(addToSet("playerTokens", token), set("updatedAt", System.currentTimeMillis()))
+    ).toFuture().map(_ => ())
+
+  override def setPlayerAccounts(gameId: String, accounts: List[String]): Future[Unit] =
+    boards.updateMany(
+      equal("gameId", gameId),
+      combine(set("playerAccounts", accounts), set("updatedAt", System.currentTimeMillis()))
     ).toFuture().map(_ => ())
 
   override def currentRolls(gameId: String): Future[Option[DiceRolls]] =

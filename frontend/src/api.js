@@ -24,6 +24,31 @@ export function clearToken() {
   }
 }
 
+export function authHeaders(extra = {}) {
+  const token = getToken();
+  return {
+    Accept: 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...extra
+  };
+}
+
+let redirectingUnauthorized = false;
+
+export async function authorizedFetch(path, options = {}) {
+  const { headers = {}, ...rest } = options;
+  const response = await fetch(path, {
+    ...rest,
+    headers: authHeaders(headers)
+  });
+  if (response.status === 401 && !redirectingUnauthorized) {
+    redirectingUnauthorized = true;
+    clearToken();
+    redirectToLogin(window.location.pathname + window.location.search);
+  }
+  return response;
+}
+
 export async function apiFetch(path, { method = 'GET', body, token, headers = {} } = {}) {
   const authToken = token !== undefined ? token : getToken();
   const requestHeaders = {

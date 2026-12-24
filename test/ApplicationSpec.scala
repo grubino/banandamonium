@@ -4,7 +4,7 @@ import model._
 import model.JsonFormatters._
 import play.api.{Application, Environment}
 import play.api.inject.guice.GuiceApplicationBuilder
-import play.api.libs.json.{JsObject, Json}
+import play.api.libs.json.{JsObject, JsValue, Json}
 import play.api.mvc.Result
 import play.api.test.{FakeRequest, Helpers, PlaySpecification}
 
@@ -44,6 +44,12 @@ class ApplicationSpec extends PlaySpecification {
   private def authRequest(method: String, path: String, token: String) =
     FakeRequest(method, path).withHeaders("Authorization" -> token)
 
+  private def authJson(method: String, path: String, token: String, body: JsValue) =
+    FakeRequest(method, path).withHeaders("Authorization" -> token).withBody(body)
+
+  private def playRequest(path: String, token: String) =
+    FakeRequest(GET, path).withSession("token" -> token)
+
   private def awaitBoard(ctx: TestContext, gameId: String): Board =
     awaitResult(ctx.boards.currentBoard(gameId))
       .getOrElse(throw new IllegalStateException("board not found"))
@@ -72,7 +78,11 @@ class ApplicationSpec extends PlaySpecification {
       val token = loggedInToken(ctx)
       val created = ctx.controller.createBoard("demo", 2, 2, 2)(boardRequest("/newBoard/demo", token))
       status(created) mustEqual CREATED
-      (contentAsJson(created) \ "playerTokens").as[List[String]] mustEqual List(token)
+      ((contentAsJson(created) \ "playerTokens").toOption must beNone) and
+        ((contentAsJson(created) \ "playerAccounts").toOption must beNone)
+      val board = awaitBoard(ctx, "demo")
+      (board.playerAccounts mustEqual List("alice")) and
+        (board.playerTokens mustEqual Nil)
       val anonymous = ctx.controller.createBoard("demo2", 2, 2, 2)(FakeRequest(GET, "/newBoard/demo2"))
       status(anonymous) mustEqual UNAUTHORIZED
     }
@@ -93,6 +103,7 @@ class ApplicationSpec extends PlaySpecification {
       val full = ctx.controller.joinBoard("demo")(
         FakeRequest(POST, "/boards/demo/join").withHeaders("Authorization" -> carol))
       status(full) mustEqual CONFLICT
+      (awaitBoard(ctx, "demo").playerAccounts mustEqual List("alice", "bob"))
     }
 
     "return the boards a token participates in" in {
@@ -106,21 +117,26 @@ class ApplicationSpec extends PlaySpecification {
 
     "roll dice for the current player only" in {
       val ctx = new TestContext
-      val token = loggedInToken(ctx)
+      val token = loggedInToken(ctx, "alice")
+      val bob = loggedInToken(ctx, "bob")
       status(ctx.controller.createBoard("demo", 2, 2, 2)(boardRequest("/newBoard/demo", token))) mustEqual CREATED
-      val rolled = ctx.controller.roll("demo", 0)(FakeRequest(GET, "/roll/demo/0"))
+      status(ctx.controller.joinBoard("demo")(authRequest(POST, "/boards/demo/join", bob))) mustEqual OK
+      val rolled = ctx.controller.roll("demo", 0)(authRequest(GET, "/roll/demo/0", token))
       status(rolled) mustEqual CREATED
       (contentAsJson(rolled) \ "diceRolls").as[List[Int]] must haveSize(2)
-      status(ctx.controller.roll("demo", 1)(FakeRequest(GET, "/roll/demo/1"))) mustEqual BAD_REQUEST
+      status(ctx.controller.roll("demo", 1)(authRequest(GET, "/roll/demo/1", bob))) mustEqual BAD_REQUEST
+      status(ctx.controller.roll("demo", 1)(authRequest(GET, "/roll/demo/1", token))) mustEqual FORBIDDEN
     }
 
     "compute legal moves for the current roll" in {
       val ctx = new TestContext
-      val token = loggedInToken(ctx)
+      val token = loggedInToken(ctx, "alice")
+      val bob = loggedInToken(ctx, "bob")
       status(ctx.controller.createBoard("demo", 2, 2, 2)(boardRequest("/newBoard/demo", token))) mustEqual CREATED
-      status(ctx.controller.getMoves("demo", 0)(FakeRequest(GET, "/moves/demo/0"))) mustEqual BAD_REQUEST
+      status(ctx.controller.joinBoard("demo")(authRequest(POST, "/boards/demo/join", bob))) mustEqual OK
+      status(ctx.controller.getMoves("demo", 0)(authRequest(GET, "/moves/demo/0", token))) mustEqual BAD_REQUEST
       awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(3, 4))))
-      val moves = ctx.controller.getMoves("demo", 0)(FakeRequest(GET, "/moves/demo/0"))
+      val moves = ctx.controller.getMoves("demo", 0)(authRequest(GET, "/moves/demo/0", token))
       status(moves) mustEqual OK
       val json = contentAsJson(moves)
       (json \ "dice").as[List[Int]] mustEqual List(3, 4)
@@ -128,8 +144,9 @@ class ApplicationSpec extends PlaySpecification {
       (json \ "partial").as[Boolean] mustEqual false
       (json \ "stuck").as[Boolean] mustEqual false
       (json \ "options").as[List[JsObject]] must haveSize(3)
-      status(ctx.controller.getMoves("demo", 1)(FakeRequest(GET, "/moves/demo/1"))) mustEqual BAD_REQUEST
-      status(ctx.controller.getMoves("missing", 0)(FakeRequest(GET, "/moves/missing/0"))) mustEqual NOT_FOUND
+      status(ctx.controller.getMoves("demo", 1)(authRequest(GET, "/moves/demo/1", bob))) mustEqual BAD_REQUEST
+      status(ctx.controller.getMoves("demo", 1)(authRequest(GET, "/moves/demo/1", token))) mustEqual FORBIDDEN
+      status(ctx.controller.getMoves("missing", 0)(authRequest(GET, "/moves/missing/0", token))) mustEqual NOT_FOUND
     }
 
     "apply a move, store the turn and advance the board" in {
@@ -139,7 +156,7 @@ class ApplicationSpec extends PlaySpecification {
       awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(1, 1))))
       val turn = Turn("demo", 0, List(Move(0, None, None, 1, List(1, 1))), List(), None)
       val moved = ctx.controller.move("demo", 0)(
-        FakeRequest(POST, "/move/demo/0").withBody(Json.toJson(turn)))
+        authJson(POST, "/move/demo/0", token, Json.toJson(turn)))
       status(moved) mustEqual OK
       val board = awaitBoard(ctx, "demo")
       board.turnIndex mustEqual 1
@@ -170,7 +187,7 @@ class ApplicationSpec extends PlaySpecification {
       val withCard = initial.copy(bananaCards = initial.bananaCards.copy(active = List(card))).withNextState
       awaitResult(ctx.boards.insertBoard(withCard))
       status(ctx.controller.playCard("demo", 0)(
-        FakeRequest(POST, "/card/demo/0").withBody(Json.obj("cardId" -> 999, "targets" -> Json.arr())))) mustEqual OK
+        authJson(POST, "/card/demo/0", token, Json.obj("cardId" -> 999, "targets" -> Json.arr())))) mustEqual OK
       val afterCard = awaitBoard(ctx, "demo")
       (afterCard.currentPlayer mustEqual 0) and
         (afterCard.turnIndex mustEqual 0) and
@@ -179,9 +196,9 @@ class ApplicationSpec extends PlaySpecification {
         (afterCard.bananaCards.discard.map(_.id) mustEqual List(999)) and
         (afterCard.stateIndex must beGreaterThan(withCard.stateIndex))
       status(ctx.controller.playCard("demo", 1)(
-        FakeRequest(POST, "/card/demo/1").withBody(Json.obj("cardId" -> 999, "targets" -> Json.arr())))) mustEqual BAD_REQUEST
+        authJson(POST, "/card/demo/1", token, Json.obj("cardId" -> 999, "targets" -> Json.arr())))) mustEqual FORBIDDEN
       status(ctx.controller.playCard("demo", 0)(
-        FakeRequest(POST, "/card/demo/0").withBody(Json.obj("cardId" -> 999, "targets" -> Json.arr())))) mustEqual BAD_REQUEST
+        authJson(POST, "/card/demo/0", token, Json.obj("cardId" -> 999, "targets" -> Json.arr())))) mustEqual BAD_REQUEST
     }
 
     "pause after moves when the player still holds cards and end the turn on request" in {
@@ -195,16 +212,16 @@ class ApplicationSpec extends PlaySpecification {
       awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(1))))
       val turn = Turn("demo", 0, List(Move(0, None, None, 1, List(1))), List(), None)
       status(ctx.controller.move("demo", 0)(
-        FakeRequest(POST, "/move/demo/0").withBody(Json.toJson(turn)))) mustEqual OK
+        authJson(POST, "/move/demo/0", token, Json.toJson(turn)))) mustEqual OK
       val paused = awaitBoard(ctx, "demo")
       (paused.awaitingEndTurn must beTrue) and
         (paused.currentPlayer mustEqual 0) and
         (paused.turnIndex mustEqual 0) and
         (paused.bananaCards.hand(0) must haveLength(1))
-      status(ctx.controller.roll("demo", 0)(FakeRequest(GET, "/roll/demo/0"))) mustEqual BAD_REQUEST
-      status(ctx.controller.getMoves("demo", 0)(FakeRequest(GET, "/moves/demo/0"))) mustEqual BAD_REQUEST
-      status(ctx.controller.endTurn("demo", 1)(FakeRequest(POST, "/endTurn/demo/1"))) mustEqual BAD_REQUEST
-      status(ctx.controller.endTurn("demo", 0)(FakeRequest(POST, "/endTurn/demo/0"))) mustEqual OK
+      status(ctx.controller.roll("demo", 0)(authRequest(GET, "/roll/demo/0", token))) mustEqual BAD_REQUEST
+      status(ctx.controller.getMoves("demo", 0)(authRequest(GET, "/moves/demo/0", token))) mustEqual BAD_REQUEST
+      status(ctx.controller.endTurn("demo", 1)(authRequest(POST, "/endTurn/demo/1", token))) mustEqual FORBIDDEN
+      status(ctx.controller.endTurn("demo", 0)(authRequest(POST, "/endTurn/demo/0", token))) mustEqual OK
       val ended = awaitBoard(ctx, "demo")
       (ended.awaitingEndTurn must beFalse) and
         (ended.currentPlayer mustEqual 1) and
@@ -223,10 +240,10 @@ class ApplicationSpec extends PlaySpecification {
       awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(1))))
       val turn = Turn("demo", 0, List(Move(0, None, None, 1, List(1))), List(), None)
       status(ctx.controller.move("demo", 0)(
-        FakeRequest(POST, "/move/demo/0").withBody(Json.toJson(turn)))) mustEqual OK
+        authJson(POST, "/move/demo/0", token, Json.toJson(turn)))) mustEqual OK
       awaitBoard(ctx, "demo").awaitingEndTurn must beTrue
       status(ctx.controller.playCard("demo", 0)(
-        FakeRequest(POST, "/card/demo/0").withBody(Json.obj("cardId" -> 997, "targets" -> Json.arr())))) mustEqual OK
+        authJson(POST, "/card/demo/0", token, Json.obj("cardId" -> 997, "targets" -> Json.arr())))) mustEqual OK
       val ended = awaitBoard(ctx, "demo")
       (ended.awaitingEndTurn must beFalse) and
         (ended.turnIndex mustEqual 1) and
@@ -253,7 +270,7 @@ class ApplicationSpec extends PlaySpecification {
       awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(1))))
       val turn = Turn("demo", 0, List(Move(0, Some(0), Some(4), 1, List(1))), List(), None)
       status(ctx.controller.move("demo", 0)(
-        FakeRequest(POST, "/move/demo/0").withBody(Json.toJson(turn)))) mustEqual OK
+        authJson(POST, "/move/demo/0", token, Json.toJson(turn)))) mustEqual OK
       val board = awaitBoard(ctx, "demo")
       // The card enters the hand immediately, so the turn holds in the
       // post-move window for the player to use it.
@@ -264,13 +281,39 @@ class ApplicationSpec extends PlaySpecification {
         (board.turnIndex mustEqual 0)
       // The awarded card is playable on the very same turn.
       status(ctx.controller.playCard("demo", 0)(
-        FakeRequest(POST, "/card/demo/0").withBody(Json.obj("cardId" -> 501, "targets" -> Json.arr())))) mustEqual OK
+        authJson(POST, "/card/demo/0", token, Json.obj("cardId" -> 501, "targets" -> Json.arr())))) mustEqual OK
       val ended = awaitBoard(ctx, "demo")
       (ended.awaitingEndTurn must beFalse) and
         (ended.currentPlayer mustEqual 0) and
         (ended.turnIndex mustEqual 1) and
         (ended.bananaCards.hand(0) must beEmpty) and
         (ended.bananaCards.discard.map(_.id) mustEqual List(501))
+    }
+
+    "award and pause when a legacy game with an uninitialized deck lands on a banana space" in {
+      val ctx = new TestContext
+      val token = loggedInToken(ctx)
+      status(ctx.controller.createBoard("legacy", 2, 2, 2)(boardRequest("/newBoard/legacy", token))) mustEqual CREATED
+      val initial = awaitBoard(ctx, "legacy")
+      val layers = initial.layers.updated(0, initial.layers(0).updated(4,
+        initial.layers(0)(4).addMonkeys(List(Monkey(0, 10)))))
+      val prepared = initial.copy(
+        layers = layers,
+        monkeyStarts = initial.monkeyStarts.map(_.filterNot(_.monkeyId == 10)),
+        bananaCards = BananaCards(Nil, Nil, Nil)).withNextState
+      awaitResult(ctx.boards.insertBoard(prepared))
+      awaitResult(ctx.boards.insertRolls(DiceRolls("legacy", 0, List(1))))
+      val turn = Turn("legacy", 0, List(Move(0, Some(0), Some(4), 1, List(1))), List(), None)
+      status(ctx.controller.move("legacy", 0)(
+        authJson(POST, "/move/legacy/0", token, Json.toJson(turn)))) mustEqual OK
+
+      val board = awaitBoard(ctx, "legacy")
+      (board.layers(0)(5).monkeys.map(_.monkeyId) mustEqual List(10)) and
+        (board.bananaCards.hand(0).length mustEqual 1) and
+        (board.bananaCards.deck.length mustEqual BananaDeck.cards.length - 1) and
+        (board.awaitingEndTurn must beTrue) and
+        (board.currentPlayer mustEqual 0) and
+        (board.turnIndex mustEqual 0)
     }
 
     "offer partial moves and award a banana card when the full roll cannot be used" in {
@@ -296,7 +339,7 @@ class ApplicationSpec extends PlaySpecification {
       awaitResult(ctx.boards.insertBoard(prepared))
       awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(2, 5))))
 
-      val movesResponse = ctx.controller.getMoves("demo", 0)(FakeRequest(GET, "/moves/demo/0"))
+      val movesResponse = ctx.controller.getMoves("demo", 0)(authRequest(GET, "/moves/demo/0", token))
       status(movesResponse) mustEqual OK
       val movesJson = contentAsJson(movesResponse)
       ((movesJson \ "partial").as[Boolean] mustEqual true) and
@@ -304,11 +347,11 @@ class ApplicationSpec extends PlaySpecification {
         ((movesJson \ "advanceAll").as[Boolean] mustEqual false) and
         ((movesJson \ "options").as[List[JsObject]] must haveSize(2))
       // A stuck claim is rejected while partial moves are available.
-      status(ctx.controller.claimStuck("demo", 0)(FakeRequest(POST, "/stuck/demo/0"))) mustEqual BAD_REQUEST
+      status(ctx.controller.claimStuck("demo", 0)(authRequest(POST, "/stuck/demo/0", token))) mustEqual BAD_REQUEST
 
       val turn = Turn("demo", 0, List(Move(0, Some(0), Some(6), 1, List(2))), List(), None)
       status(ctx.controller.move("demo", 0)(
-        FakeRequest(POST, "/move/demo/0").withBody(Json.toJson(turn)))) mustEqual OK
+        authJson(POST, "/move/demo/0", token, Json.toJson(turn)))) mustEqual OK
       val board = awaitBoard(ctx, "demo")
       (board.layers(1)(0).monkeys.map(_.monkeyId) mustEqual List(player0Monkey.monkeyId)) and
         (board.bananaCards.hand(0).map(_.id) mustEqual List(501)) and
@@ -338,18 +381,18 @@ class ApplicationSpec extends PlaySpecification {
       awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(1))))
       val turn = Turn("demo", 0, List(Move(0, Some(4), Some(1), 1, List(1))), List(), None)
       status(ctx.controller.move("demo", 0)(
-        FakeRequest(POST, "/move/demo/0").withBody(Json.toJson(turn)))) mustEqual OK
+        authJson(POST, "/move/demo/0", token, Json.toJson(turn)))) mustEqual OK
       val won = awaitBoard(ctx, "demo")
       (won.winnerId must beSome(0)) and
         (won.layers(5)(0).monkeys.map(_.playerId) mustEqual List(0, 0)) and
         (won.currentPlayer mustEqual 0) and
         (won.turnIndex mustEqual 0) and
         (won.awaitingEndTurn must beFalse) and
-        (status(ctx.controller.roll("demo", 0)(FakeRequest(GET, "/roll/demo/0"))) mustEqual BAD_REQUEST) and
-        (status(ctx.controller.getMoves("demo", 0)(FakeRequest(GET, "/moves/demo/0"))) mustEqual BAD_REQUEST) and
+        (status(ctx.controller.roll("demo", 0)(authRequest(GET, "/roll/demo/0", token))) mustEqual BAD_REQUEST) and
+        (status(ctx.controller.getMoves("demo", 0)(authRequest(GET, "/moves/demo/0", token))) mustEqual BAD_REQUEST) and
         (status(ctx.controller.playCard("demo", 0)(
-          FakeRequest(POST, "/card/demo/0").withBody(Json.obj("cardId" -> 1, "targets" -> Json.arr())))) mustEqual BAD_REQUEST) and
-        (status(ctx.controller.endTurn("demo", 0)(FakeRequest(POST, "/endTurn/demo/0"))) mustEqual BAD_REQUEST)
+          authJson(POST, "/card/demo/0", token, Json.obj("cardId" -> 1, "targets" -> Json.arr())))) mustEqual BAD_REQUEST) and
+        (status(ctx.controller.endTurn("demo", 0)(authRequest(POST, "/endTurn/demo/0", token))) mustEqual BAD_REQUEST)
     }
 
     "award a banana card through the stuck endpoint when no legal move exists" in {
@@ -377,16 +420,16 @@ class ApplicationSpec extends PlaySpecification {
       awaitResult(ctx.boards.insertBoard(prepared))
       awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(3, 4))))
 
-      val movesResponse = ctx.controller.getMoves("demo", 0)(FakeRequest(GET, "/moves/demo/0"))
+      val movesResponse = ctx.controller.getMoves("demo", 0)(authRequest(GET, "/moves/demo/0", token))
       status(movesResponse) mustEqual OK
       val movesJson = contentAsJson(movesResponse)
       ((movesJson \ "stuck").as[Boolean] mustEqual true) and
         ((movesJson \ "partial").as[Boolean] mustEqual false) and
         ((movesJson \ "advanceAll").as[Boolean] mustEqual false) and
         ((movesJson \ "options").as[List[JsObject]] must beEmpty)
-      status(ctx.controller.claimStuck("demo", 1)(FakeRequest(POST, "/stuck/demo/1"))) mustEqual BAD_REQUEST
+      status(ctx.controller.claimStuck("demo", 1)(authRequest(POST, "/stuck/demo/1", token))) mustEqual FORBIDDEN
 
-      val claimed = ctx.controller.claimStuck("demo", 0)(FakeRequest(POST, "/stuck/demo/0"))
+      val claimed = ctx.controller.claimStuck("demo", 0)(authRequest(POST, "/stuck/demo/0", token))
       status(claimed) mustEqual OK
       val board = awaitBoard(ctx, "demo")
       (board.bananaCards.hand(0).map(_.id) mustEqual List(501)) and
@@ -394,11 +437,11 @@ class ApplicationSpec extends PlaySpecification {
         (board.currentPlayer mustEqual 0) and
         (board.turnIndex mustEqual 0)
       // A second claim cannot double-award the card.
-      status(ctx.controller.claimStuck("demo", 0)(FakeRequest(POST, "/stuck/demo/0"))) mustEqual BAD_REQUEST
+      status(ctx.controller.claimStuck("demo", 0)(authRequest(POST, "/stuck/demo/0", token))) mustEqual BAD_REQUEST
       val stillPaused = awaitBoard(ctx, "demo")
       (stillPaused.bananaCards.hand(0).map(_.id) mustEqual List(501)) and
         (stillPaused.turnIndex mustEqual 0) and
-        (status(ctx.controller.endTurn("demo", 0)(FakeRequest(POST, "/endTurn/demo/0"))) mustEqual OK) and
+        (status(ctx.controller.endTurn("demo", 0)(authRequest(POST, "/endTurn/demo/0", token))) mustEqual OK) and
         (awaitBoard(ctx, "demo").turnIndex mustEqual 1)
     }
 
@@ -501,7 +544,8 @@ class ApplicationSpec extends PlaySpecification {
       val joinedFinished = ctx.controller.joinBoard("over")(authRequest(POST, "/boards/over/join", bob))
       status(joinedFinished) mustEqual CONFLICT
       (contentAsJson(joinedFinished) \ "error").as[String] mustEqual "game is already finished"
-      (awaitBoard(ctx, "over").playerTokens mustEqual List(alice))
+      val overAccounts = awaitBoard(ctx, "over").playerAccounts
+      overAccounts mustEqual List("alice")
 
       status(ctx.controller.createBoard("seat-test", 2, 2, 2)(boardRequest("/newBoard/seat-test", alice))) mustEqual CREATED
       val secondAliceToken = loggedInToken(ctx, "alice", "secret")
@@ -509,7 +553,139 @@ class ApplicationSpec extends PlaySpecification {
         authRequest(POST, "/boards/seat-test/join", secondAliceToken))
       status(repeatedJoin) mustEqual OK
       (contentAsJson(repeatedJoin) \ "playerId").as[Int] mustEqual 0
-      (awaitBoard(ctx, "seat-test").playerTokens mustEqual List(alice))
+      val seatBoard = awaitBoard(ctx, "seat-test")
+      (seatBoard.playerAccounts mustEqual List("alice")) and
+        (seatBoard.playerTokens mustEqual Nil)
+    }
+
+    "reject unauthenticated game actions and board reads" in {
+      val ctx = new TestContext
+      val alice = loggedInToken(ctx, "alice")
+      status(ctx.controller.createBoard("demo", 2, 2, 2)(boardRequest("/newBoard/demo", alice))) mustEqual CREATED
+
+      status(ctx.controller.roll("demo", 0)(FakeRequest(GET, "/roll/demo/0"))) mustEqual UNAUTHORIZED
+      status(ctx.controller.getMoves("demo", 0)(FakeRequest(GET, "/moves/demo/0"))) mustEqual UNAUTHORIZED
+      status(ctx.controller.getRolls("demo")(FakeRequest(GET, "/rolls/demo"))) mustEqual UNAUTHORIZED
+      status(ctx.controller.move("demo", 0)(
+        FakeRequest(POST, "/move/demo/0").withBody(Json.toJson(
+          Turn("demo", 0, Nil, Nil, None))))) mustEqual UNAUTHORIZED
+      status(ctx.controller.claimStuck("demo", 0)(FakeRequest(POST, "/stuck/demo/0"))) mustEqual UNAUTHORIZED
+      status(ctx.controller.playCard("demo", 0)(
+        FakeRequest(POST, "/card/demo/0").withBody(Json.obj("cardId" -> 1, "targets" -> Json.arr())))) mustEqual UNAUTHORIZED
+      status(ctx.controller.endTurn("demo", 0)(FakeRequest(POST, "/endTurn/demo/0"))) mustEqual UNAUTHORIZED
+      status(ctx.controller.getBoards("demo")(FakeRequest(GET, "/boards/demo"))) mustEqual UNAUTHORIZED
+      status(ctx.controller.getBoard("demo", 0)(FakeRequest(GET, "/boards/demo/0"))) mustEqual UNAUTHORIZED
+      status(ctx.controller.dropBoard("demo")(FakeRequest(DELETE, "/boards/demo"))) mustEqual UNAUTHORIZED
+    }
+
+    "forbid other accounts and seats from controlling a player" in {
+      val ctx = new TestContext
+      val alice = loggedInToken(ctx, "alice")
+      val bob = loggedInToken(ctx, "bob")
+      val carol = loggedInToken(ctx, "carol")
+      status(ctx.controller.createBoard("demo", 3, 2, 2)(boardRequest("/newBoard/demo", alice))) mustEqual CREATED
+      status(ctx.controller.joinBoard("demo")(authRequest(POST, "/boards/demo/join", bob))) mustEqual OK
+      awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(1, 2))))
+
+      status(ctx.controller.roll("demo", 1)(authRequest(GET, "/roll/demo/1", alice))) mustEqual FORBIDDEN
+      status(ctx.controller.getMoves("demo", 1)(authRequest(GET, "/moves/demo/1", alice))) mustEqual FORBIDDEN
+      status(ctx.controller.playCard("demo", 1)(
+        authJson(POST, "/card/demo/1", alice, Json.obj("cardId" -> 1, "targets" -> Json.arr())))) mustEqual FORBIDDEN
+      status(ctx.controller.claimStuck("demo", 1)(authRequest(POST, "/stuck/demo/1", alice))) mustEqual FORBIDDEN
+      status(ctx.controller.endTurn("demo", 1)(authRequest(POST, "/endTurn/demo/1", alice))) mustEqual FORBIDDEN
+      val seatOneTurn = Turn("demo", 1, List(Move(1, None, None, 1, List(1, 2))), List(), None)
+      status(ctx.controller.move("demo", 1)(authJson(POST, "/move/demo/1", alice, Json.toJson(seatOneTurn)))) mustEqual FORBIDDEN
+      status(ctx.controller.roll("demo", 0)(authRequest(GET, "/roll/demo/0", bob))) mustEqual FORBIDDEN
+      status(ctx.controller.roll("demo", 0)(authRequest(GET, "/roll/demo/0", carol))) mustEqual FORBIDDEN
+      status(ctx.controller.getBoards("demo")(authRequest(GET, "/boards/demo", carol))) mustEqual FORBIDDEN
+      status(ctx.controller.getBoard("demo", 0)(authRequest(GET, "/boards/demo/0", carol))) mustEqual FORBIDDEN
+      status(ctx.controller.getBoards("demo")(authRequest(GET, "/boards/demo", bob))) mustEqual OK
+
+      // A move body cannot name another seat even from the right token.
+      val wrongPayload = Turn("demo", 1, List(Move(1, None, None, 1, List(1, 2))), List(), None)
+      status(ctx.controller.move("demo", 0)(
+        authJson(POST, "/move/demo/0", alice, Json.toJson(wrongPayload)))) mustEqual BAD_REQUEST
+      val wrongMoveOwner = Turn("demo", 0, List(Move(1, None, None, 1, List(1, 2))), List(), None)
+      status(ctx.controller.move("demo", 0)(
+        authJson(POST, "/move/demo/0", alice, Json.toJson(wrongMoveOwner)))) mustEqual BAD_REQUEST
+      status(ctx.controller.roll("demo", 0)(authRequest(GET, "/roll/demo/0", alice))) mustEqual OK
+    }
+
+    "guard the play page by session and seat ownership" in {
+      val ctx = new TestContext
+      val alice = loggedInToken(ctx, "alice")
+      val bob = loggedInToken(ctx, "bob")
+      val carol = loggedInToken(ctx, "carol")
+      status(ctx.controller.createBoard("demo", 2, 2, 2)(boardRequest("/newBoard/demo", alice))) mustEqual CREATED
+      status(ctx.controller.joinBoard("demo")(authRequest(POST, "/boards/demo/join", bob))) mustEqual OK
+
+      val anonymous = ctx.controller.index("demo", 0)(FakeRequest(GET, "/play/demo/0"))
+      (status(anonymous) mustEqual SEE_OTHER) and
+        (redirectLocation(anonymous) must beSome("/login?next=%2Fplay%2Fdemo%2F0"))
+      (status(ctx.controller.index("demo", 0)(playRequest("/play/demo/0", alice))) mustEqual OK) and
+        (status(ctx.controller.index("demo", 1)(playRequest("/play/demo/1", bob))) mustEqual OK) and
+        (status(ctx.controller.index("demo", 1)(playRequest("/play/demo/1", alice))) mustEqual FORBIDDEN) and
+        (status(ctx.controller.index("demo", 0)(playRequest("/play/demo/0", bob))) mustEqual FORBIDDEN) and
+        (status(ctx.controller.index("demo", 0)(playRequest("/play/demo/0", carol))) mustEqual FORBIDDEN) and
+        (status(ctx.controller.index("demo", 9)(playRequest("/play/demo/9", alice))) mustEqual BAD_REQUEST) and
+        (status(ctx.controller.index("demo", 0)(playRequest("/play/demo/0", "bogus-token"))) mustEqual SEE_OTHER)
+    }
+
+    "keep legacy token-only boards accessible to their seat owners" in {
+      val ctx = new TestContext
+      val alice = loggedInToken(ctx, "alice")
+      val bob = loggedInToken(ctx, "bob")
+      status(ctx.controller.createBoard("legacy-play", 2, 2, 2)(boardRequest("/newBoard/legacy-play", alice))) mustEqual CREATED
+      status(ctx.controller.joinBoard("legacy-play")(authRequest(POST, "/boards/legacy-play/join", bob))) mustEqual OK
+      val current = awaitBoard(ctx, "legacy-play")
+      val legacy = current.copy(
+        stateIndex = current.stateIndex + 1,
+        playerTokens = List(alice, bob),
+        playerAccounts = Nil)
+      awaitResult(ctx.boards.insertBoard(legacy))
+
+      (status(ctx.controller.index("legacy-play", 0)(playRequest("/play/legacy-play/0", alice))) mustEqual OK) and
+        (status(ctx.controller.index("legacy-play", 1)(playRequest("/play/legacy-play/1", bob))) mustEqual OK) and
+        (status(ctx.controller.index("legacy-play", 1)(playRequest("/play/legacy-play/1", alice))) mustEqual FORBIDDEN) and
+        (status(ctx.controller.getMoves("legacy-play", 0)(
+          authRequest(GET, "/moves/legacy-play/0", alice))) mustEqual BAD_REQUEST) and
+        (status(ctx.controller.getMoves("legacy-play", 0)(
+          authRequest(GET, "/moves/legacy-play/0", bob))) mustEqual FORBIDDEN)
+    }
+
+    "set a session cookie on login and clear it on logout" in {
+      val ctx = new TestContext
+      status(register(ctx, "alice", "secret")) mustEqual OK
+      val loginResult = login(ctx, "alice", "secret")
+      val token = (contentAsJson(loginResult) \ "token").as[String]
+      (session(loginResult).get("token") must beSome(token)) and
+        (session(ctx.controller.me(authRequest(GET, "/users/me", token))).get("token") must beSome(token)) and
+        (session(ctx.controller.logout(FakeRequest(POST, "/users/logout"))).get("token") must beNone)
+      val redirect = ctx.controller.logoutRedirect(FakeRequest(GET, "/logout"))
+      (status(redirect) mustEqual SEE_OTHER) and
+        (redirectLocation(redirect) must beSome("/login?logout=1"))
+    }
+
+    "restrict board state reads and deletion to participants with the creator deleting" in {
+      val ctx = new TestContext
+      val alice = loggedInToken(ctx, "alice")
+      val bob = loggedInToken(ctx, "bob")
+      val carol = loggedInToken(ctx, "carol")
+      status(ctx.controller.createBoard("demo", 2, 2, 2)(boardRequest("/newBoard/demo", alice))) mustEqual CREATED
+      status(ctx.controller.joinBoard("demo")(authRequest(POST, "/boards/demo/join", bob))) mustEqual OK
+      awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(1, 2))))
+
+      val aliceBoards = ctx.controller.getBoards("demo")(authRequest(GET, "/boards/demo", alice))
+      status(aliceBoards) mustEqual OK
+      val states = contentAsJson(aliceBoards).as[List[JsObject]]
+      (states.forall(o => (o \ "playerTokens").toOption.isEmpty) must beTrue) and
+        (states.forall(o => (o \ "playerAccounts").toOption.isEmpty) must beTrue)
+      status(ctx.controller.getBoards("demo")(authRequest(GET, "/boards/demo", bob))) mustEqual OK
+      status(ctx.controller.getBoard("demo", 0)(authRequest(GET, "/boards/demo/0", bob))) mustEqual OK
+      status(ctx.controller.dropBoard("demo")(authRequest(DELETE, "/boards/demo", bob))) mustEqual FORBIDDEN
+      status(ctx.controller.dropBoard("demo")(authRequest(DELETE, "/boards/demo", carol))) mustEqual FORBIDDEN
+      status(ctx.controller.dropBoard("demo")(authRequest(DELETE, "/boards/demo", alice))) mustEqual NO_CONTENT
+      status(ctx.controller.getBoards("demo")(authRequest(GET, "/boards/demo", alice))) mustEqual NOT_FOUND
     }
   }
 
