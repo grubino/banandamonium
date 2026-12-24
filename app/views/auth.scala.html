@@ -1,0 +1,136 @@
+@(mode: String, devMode: Boolean, buildId: String)
+
+@isSignup = @{ mode == "signup" }
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>@if(isSignup) {Sign up · Banandamonium} else {Sign in · Banandamonium}</title>
+    <meta name="description" content="Sign in to Banandamonium and climb the mountain with your friends.">
+    <link rel="icon" type="image/png" href="@routes.Assets.at("images/favicon.png")">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@@500;600;700&family=Nunito:wght@@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="@routes.Assets.at("stylesheets/account.css")?v=@buildId" rel="stylesheet"/>
+  </head>
+  <body class="account-page auth-page" data-auth-mode="@mode">
+    <main class="auth-layout">
+      <section class="auth-hero" aria-labelledby="auth-hero-title">
+        <a class="brand brand-on-dark" href="/login" aria-label="Banandamonium home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 40 40" fill="none">
+              <path d="M7 31L17 12L22 20L26 15L34 31H7Z" fill="currentColor" opacity="0.28"/>
+              <path d="M6 31L17 10L23 21L27 15L35 31" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M24 11C27 6 33 5 36 7C34 11 30 14 26 14" fill="currentColor"/>
+            </svg>
+          </span>
+          <span class="brand-name">Banandamonium</span>
+        </a>
+
+        <div class="hero-copy">
+          <p class="eyebrow">A mountain-climbing monkey brawl</p>
+          <h1 id="auth-hero-title">Climb. Stack.<br>Steal bananas.</h1>
+          <p class="hero-lead">Race your friends up the spiral trail, fill the summit, and cling to the top spot before anyone can knock you off.</p>
+        </div>
+
+        <ul class="hero-points" aria-label="Game highlights">
+          <li>
+            <span class="point-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 20L10 7l4 7 3-5 4 11H3Z"/>
+              </svg>
+            </span>
+            <span><strong>Spiral 3D mountain</strong><small>Every turn climbs toward the fig tree.</small></span>
+          </li>
+          <li>
+            <span class="point-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="4" width="16" height="16" rx="4"/>
+                <path d="M8 10h8M8 14h5"/>
+              </svg>
+            </span>
+            <span><strong>Banana cards</strong><small>Swap, slide, stomp and roll again.</small></span>
+          </li>
+          <li>
+            <span class="point-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="8" r="3"/>
+                <path d="M5 20a7 7 0 0 1 14 0"/>
+              </svg>
+            </span>
+            <span><strong>Play with friends</strong><small>Create a game, share the ID, claim the summit.</small></span>
+          </li>
+        </ul>
+
+        <p class="hero-footer">No downloads. Just dice, monkeys and questionable decisions.</p>
+      </section>
+
+      <section class="auth-panel" aria-labelledby="auth-title">
+        <div class="auth-card">
+          <nav class="auth-tabs" aria-label="Account access">
+            <a class="auth-tab @if(!isSignup) {is-active}" href="/login" @if(!isSignup) {aria-current="page"}>Sign in</a>
+            <a class="auth-tab @if(isSignup) {is-active}" href="/signup" @if(isSignup) {aria-current="page"}>Create account</a>
+          </nav>
+
+          <div class="auth-heading">
+            <h2 id="auth-title">@if(isSignup) {Join the expedition} else {Welcome back}</h2>
+            <p>@if(isSignup) {Create a player name and start your first game.} else {Sign in to see your games and pick up where you left off.}</p>
+          </div>
+
+          <div id="auth-error" class="form-alert" role="alert" tabindex="-1" hidden></div>
+
+          <form id="auth-form" class="account-form" novalidate>
+            <div class="field">
+              <label for="username">Player name</label>
+              <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40" required aria-describedby="username-help username-error">
+              <p id="username-help" class="field-help">@if(isSignup) {This is how friends will see you in games.} else {The name you registered with.}</p>
+              <p id="username-error" class="field-error" aria-live="polite"></p>
+            </div>
+
+            <div class="field">
+              <label for="password">Password</label>
+              <div class="password-wrap">
+                <input id="password" name="password" type="password" autocomplete="@if(isSignup) {new-password} else {current-password}" required aria-describedby="password-error">
+                <button id="toggle-password" class="password-toggle" type="button" aria-label="Show password" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/>
+                    <circle cx="12" cy="12" r="3"/>
+                  </svg>
+                </button>
+              </div>
+              <p id="password-error" class="field-error" aria-live="polite"></p>
+            </div>
+
+            @if(isSignup) {
+              <div class="field">
+                <label for="confirm-password">Confirm password</label>
+                <input id="confirm-password" name="confirmPassword" type="password" autocomplete="new-password" required aria-describedby="confirm-password-error">
+                <p id="confirm-password-error" class="field-error" aria-live="polite"></p>
+              </div>
+            }
+
+            <button id="auth-submit" class="button button-primary button-block" type="submit">
+              <span class="button-label">@if(isSignup) {Create account} else {Sign in}</span>
+            </button>
+          </form>
+
+          <p class="auth-switch">
+            @if(isSignup) {
+              Already have an account? <a href="/login">Sign in</a>
+            } else {
+              New to the mountain? <a href="/signup">Create an account</a>
+            }
+          </p>
+        </div>
+      </section>
+    </main>
+
+    @if(devMode) {
+      <script src="//localhost:35729/livereload.js?snipver=1"></script>
+    }
+    <script src="@routes.Assets.at("javascripts/auth.js")?v=@buildId" defer></script>
+  </body>
+</html>
+

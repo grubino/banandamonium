@@ -1,6 +1,10 @@
 export const buildOptions = {
-  entryPoints: ['frontend/src/main.js'],
+  entryPoints: {
+    app: 'frontend/src/main.js',
+    auth: 'frontend/src/auth.js',
+    dashboard: 'frontend/src/dashboard.js'
+  },
   bundle: true,
   sourcemap: true,
-  outfile: 'public/javascripts/app.js'
+  outdir: 'public/javascripts'
 };

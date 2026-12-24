@@ -2,9 +2,16 @@
 # This file defines all application routes (Higher priority routes first)
 # ~~~~
 
-# Home page
+# Home page and account views
+GET     /                           controllers.Banandamonium.rootRedirect
 GET     /login                      controllers.Banandamonium.loginView
-GET     /mainMenu                   controllers.Banandamonium.createBoardView(playerId: Int)
+GET     /signup                     controllers.Banandamonium.signupView
+GET     /dashboard                  controllers.Banandamonium.dashboardView
+GET     /mainMenu                   controllers.Banandamonium.mainMenuRedirect
+GET     /users/me                   controllers.Banandamonium.me
+GET     /games/active               controllers.Banandamonium.activeGames
+GET     /games/history              controllers.Banandamonium.gameHistory
+GET     /games/search               controllers.Banandamonium.searchGames(q: String ?= "")
 GET     /boards                     controllers.Banandamonium.getTokenBoards
 POST    /boards/:id/join            controllers.Banandamonium.joinBoard(id: String)
 POST    /users                      controllers.Banandamonium.createUser

@@ -23,7 +23,9 @@ case class Board(gameId: String,
                  awaitingEndTurn: Boolean = false,
                  extraRoll: Boolean = false,
                  pieceMotions: List[PieceMotion] = Nil,
-                 winnerId: Option[Int] = None) {
+                 winnerId: Option[Int] = None,
+                 createdAt: Option[Long] = None,
+                 updatedAt: Option[Long] = None) {
 
   private lazy val bananaSpaceSet: Set[(Int, Int)] =
     LayerGenerator.bananaCardSpaces(layers)
@@ -33,7 +35,8 @@ case class Board(gameId: String,
 
   def bananaCardSpaces: Set[(Int, Int)] = bananaSpaceSet
 
-  def withNextState: Board = copy(stateIndex = stateIndex + 1)
+  def withNextState: Board =
+    copy(stateIndex = stateIndex + 1, updatedAt = Some(System.currentTimeMillis()))
 
   private def entranceIndex(playerId: Int): Int = {
     LayerGenerator.sideLength(0) * playerId

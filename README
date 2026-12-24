@@ -63,8 +63,13 @@ The app is then at http://localhost:9000 and MongoDB at localhost:27017.
 
 ## Creating and playing a game
 
-The `/login` and `/mainMenu` pages are still "under construction", so use the
-HTTP API to set up a game:
+Open http://localhost:9000 to use the web UI: create an account at `/signup`,
+sign in at `/login`, then manage games from `/dashboard`. The dashboard lists
+your active games, searches open games by game ID or player name, lets you join
+by ID, and keeps a history of your finished games. `/mainMenu` redirects to
+`/dashboard`.
+
+You can also set up a game through the HTTP API:
 
     # 1. Create a user
     curl -X POST http://localhost:9000/users \
@@ -106,10 +111,10 @@ snowy shoulder just behind the summit pad. The camera is a constrained orbit
 view (drag to rotate, wheel to zoom).
 
 Only the player whose turn it is sees the prominent **Roll Dice** button.
-Rolling shows a 3D dice tray in the top-right that tumbles and bounces the dice
-before settling on the server's result. After the roll lands, all of your
-monkeys on the mountain and in camp are ringed by a soft player-coloured
-glowing aura, and the actionable **Roll Dice**, **Confirm**, **Play** and
+A pulsing glowing down-arrow beacon hovers above the active player's camp, and
+their camp has a small flickering campfire at its centre. Rolling shows a 3D
+dice tray in the top-right that tumbles and bounces the dice before settling on
+the server's result. The actionable **Roll Dice**, **Confirm**, **Play** and
 **End Turn** buttons gently pulse (the motion is suppressed for disabled
 buttons and when the browser requests reduced motion). After rolling, click
 one of your monkeys (on the mountain or in your camp); legal destination
@@ -139,8 +144,8 @@ their own pieces wins. The summit holds `maxStack` pieces (2 by default), and
 once it is completely filled with one player's monkeys no other player has a
 legal landing spot there. Winning ends the game immediately: the winning state
 is marked with `winnerId`, further rolls/moves/cards/end-turn requests are
-rejected, and the UI displays a victory banner. The summit pieces also keep the
-winner's highlight aura.
+rejected, and the UI displays a victory banner. The active camp beacon remains
+on the winner's camp while the final board is shown.
 
 ## Banana cards
 
@@ -212,9 +217,13 @@ is defined in `app/model/BananaDeck.scala`.
 |--------|--------------------------|------|------------------------------------------|
 | POST   | /users                   | no   | Create a user `{name, password}`         |
 | POST   | /users/login             | no   | Log in `{userName, password}` -> `{token}` |
-| GET    | /boards                  | yes  | Boards the caller participates in        |
-| GET    | /newBoard/:id            | yes  | Create a board (playerCount, diceCount, maxStack query params) |
-| POST   | /boards/:id/join         | yes  | Join a board -> `{playerId}` (seat index)|
+| GET    | /users/me                | yes  | Current player `{name}`, used by the dashboard |
+| GET    | /games/active            | yes  | Current user's unfinished games, latest state per game |
+| GET    | /games/search?q=         | yes  | Open joinable games filtered by game ID or player name |
+| GET    | /games/history           | yes  | Current user's finished games with winner summary |
+| GET    | /boards                  | yes  | All stored board states the caller participates in (legacy) |
+| GET    | /newBoard/:id            | yes  | Create a board (playerCount, diceCount, maxStack query params); 409 if the ID exists |
+| POST   | /boards/:id/join         | yes  | Join a board -> `{playerId}` (seat index); idempotent for returning players; rejects finished games |
 | GET    | /boards/:id              | no   | All stored board states for a game       |
 | GET    | /boards/:id/:turnIndex   | no   | One board state                          |
 | GET    | /roll/:id/:playerId      | no   | Roll dice for the current player         |
@@ -224,6 +233,8 @@ is defined in `app/model/BananaDeck.scala`.
 | POST   | /stuck/:id/:playerId     | no   | Claim the automatic banana card when no legal move exists for the current roll |
 | POST   | /card/:id/:playerId      | no   | Play a held card `{cardId, targets: [monkeyId, ...]}` without consuming the roll |
 | POST   | /endTurn/:id/:playerId   | no   | End a paused post-move turn |
+| GET    | /login, /signup          | no   | Account sign-in and registration pages   |
+| GET    | /dashboard               | no   | Dashboard shell (guarded client-side by the stored token) |
 | GET    | /play/:gameId/:playerId  | no   | Game page (playerId is the seat index)   |
 | DELETE | /boards/:id              | no   | Delete all data for a game               |
 | GET    | /healthcheck             | no   | Returns SUCCESS                          |
@@ -231,9 +242,18 @@ is defined in `app/model/BananaDeck.scala`.
 Authentication uses the `Authorization` header, either a raw token or
 `Bearer <token>`. `/newBoard` records the creator's token as seat 0 in
 `playerTokens`, and `/boards/:id/join` appends further tokens as seats 1, 2, ...
+The dashboard stores the token in `localStorage` under `banandamonium.token`
+and sends it as `Bearer`; signing out clears only the browser copy because board
+seats still reference issued tokens. Signing in again keeps access to the same
+seats, and the dashboard summary endpoints (`/games/*`) resolve player names
+without exposing tokens. `/games/search` lists only open joinable games; your
+finished games are under `/games/history`, and `/games/active` returns one
+summary per unfinished game using the latest stored board state. Old boards
+without timestamps still work and show no timestamp.
+
 Roll and move are keyed by seat in the URL and intentionally unauthenticated,
-matching the original game design so the browser UI works without a login
-screen. Board states include a transient `pieceMotions` list (`swap`,
+matching the original game design so the browser game page works without a
+login check. Board states include a transient `pieceMotions` list (`swap`,
 `slideUp`, `slideDown`) so the client can animate direct card transitions
 instead of walking pieces around the spiral.
 
@@ -244,6 +264,8 @@ instead of walking pieces around the spiral.
 
 `BoardSpec` covers the game rules (including legal turn-option enumeration);
 `WinConditionSpec` covers filling and locking the summit for victory;
+`GameSummarySpec` covers dashboard status, seat/name resolution and old-board
+winner fallback;
 `BananaCardSpec` covers banana-space placement, award rules (stacks, stomps,
 swaps, slides, parked pieces), the 7-card hand limit, deck/discard cycling, card
 target validation, and MonkeyTalk regressions; `ApplicationSpec` exercises the
@@ -253,8 +275,9 @@ required). `npm test` runs the frontend suites:
 (shared banana-space path cadence), `mountain-layout.test.mjs` (3D trail,
 stations, camps, upper-layer spacing and terrain/trail geometry arrays),
 `move-path.test.mjs` (curve-following move waypoints, stack-slot blending and
-direct slide/swap transitions) and `dice-model.test.mjs` (opposite face pairs,
-top-face quaternions, slerp and die atlas geometry).
+direct slide/swap transitions), `dice-model.test.mjs` (opposite face pairs,
+top-face quaternions, slerp and die atlas geometry) and `account.test.mjs`
+(auth validation, safe redirects, game IDs, status labels and friendly errors).
 
 ## Notes
 

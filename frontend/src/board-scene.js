@@ -36,6 +36,7 @@ import { createRiggedMonkeyAssets, RiggedMonkeyView } from './rigged-monkey-mode
 import { RIGGED_MONKEY_MODELS } from './monkey-model-configs.js';
 import { DiceTray } from './dice-scene.js';
 import { createFigTree } from './fig-tree.js';
+import { createCampFire, updateCampFire } from './camp-fire.js';
 
 const TAU = Math.PI * 2;
 const BACKGROUND = 0xd7e2ea;
@@ -513,43 +514,65 @@ function makeTerrainOcclusionTexture() {
 }
 
 /**
- * Soft radial glow with a brighter outer ring and a few painterly wisps. Kept
- * white so one texture can be tinted to the active player's seat colour.
+ * Glowing downward beacon used above the camp whose turn it is: a bright orb
+ * with a chevron and pointer, surrounded by a soft additive halo. Kept white
+ * so the material tints it to the active player's colour.
  */
-function makeTurnAuraTexture() {
+function makeTurnIndicatorTexture() {
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const context = canvas.getContext('2d');
-  const center = size / 2;
-  const gradient = context.createRadialGradient(center, center, 0, center, center, center);
-  gradient.addColorStop(0, 'rgba(255, 255, 255, 0.58)');
-  gradient.addColorStop(0.34, 'rgba(255, 255, 255, 0.3)');
-  gradient.addColorStop(0.58, 'rgba(255, 255, 255, 0.2)');
-  gradient.addColorStop(0.7, 'rgba(255, 255, 255, 0.5)');
-  gradient.addColorStop(0.8, 'rgba(255, 255, 255, 0.46)');
-  gradient.addColorStop(0.91, 'rgba(255, 255, 255, 0.18)');
-  gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
-  context.fillStyle = gradient;
+  const centerX = size / 2;
+  context.clearRect(0, 0, size, size);
+
+  const halo = context.createRadialGradient(centerX, 108, 8, centerX, 108, 122);
+  halo.addColorStop(0, 'rgba(255, 255, 255, 0.62)');
+  halo.addColorStop(0.28, 'rgba(255, 255, 255, 0.3)');
+  halo.addColorStop(0.58, 'rgba(255, 255, 255, 0.12)');
+  halo.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  context.fillStyle = halo;
   context.fillRect(0, 0, size, size);
+
   context.save();
-  context.globalCompositeOperation = 'lighter';
+  context.translate(centerX, 98);
+
+  // Soft outer ring and bright orb.
+  context.strokeStyle = 'rgba(255, 255, 255, 0.82)';
+  context.lineWidth = 9;
+  context.beginPath();
+  context.arc(0, 0, 58, 0, TAU);
+  context.stroke();
+  const orb = context.createRadialGradient(0, -6, 2, 0, 0, 50);
+  orb.addColorStop(0, 'rgba(255, 255, 255, 1)');
+  orb.addColorStop(0.52, 'rgba(255, 255, 255, 0.82)');
+  orb.addColorStop(1, 'rgba(255, 255, 255, 0.16)');
+  context.fillStyle = orb;
+  context.beginPath();
+  context.arc(0, 0, 48, 0, TAU);
+  context.fill();
+
+  // Downward chevron inside the orb, then a solid pointer toward the camp.
+  context.strokeStyle = 'rgba(40, 30, 12, 0.72)';
+  context.lineWidth = 12;
   context.lineCap = 'round';
-  const swirls = [
-    { radius: 0.56, start: -2.7, span: 1.3, width: 10, alpha: 0.2 },
-    { radius: 0.62, start: -0.9, span: 1.2, width: 8, alpha: 0.16 },
-    { radius: 0.52, start: 0.7, span: 1.5, width: 9, alpha: 0.15 },
-    { radius: 0.66, start: 2.0, span: 1.1, width: 7, alpha: 0.17 }
-  ];
-  for (const swirl of swirls) {
-    context.beginPath();
-    context.arc(center, center, size * swirl.radius, swirl.start, swirl.start + swirl.span);
-    context.strokeStyle = `rgba(255, 255, 255, ${swirl.alpha})`;
-    context.lineWidth = swirl.width;
-    context.stroke();
-  }
+  context.lineJoin = 'round';
+  context.beginPath();
+  context.moveTo(-22, -12);
+  context.lineTo(0, 12);
+  context.lineTo(22, -12);
+  context.stroke();
+
+  context.fillStyle = 'rgba(255, 255, 255, 0.96)';
+  context.beginPath();
+  context.moveTo(-43, 76);
+  context.lineTo(43, 76);
+  context.lineTo(0, 142);
+  context.closePath();
+  context.fill();
   context.restore();
+
   return new Texture({
     source: new CanvasSource({
       resource: canvas,
@@ -558,32 +581,6 @@ function makeTurnAuraTexture() {
       addressModeV: 'clamp-to-edge'
     })
   });
-}
-
-/** Unit square lying in the XZ plane with its normal pointing +Y. */
-function buildTurnAuraQuadData() {
-  const half = 0.5;
-  return {
-    positions: new Float32Array([
-      -half, 0, -half,
-      half, 0, -half,
-      half, 0, half,
-      -half, 0, half
-    ]),
-    normals: new Float32Array([
-      0, 1, 0,
-      0, 1, 0,
-      0, 1, 0,
-      0, 1, 0
-    ]),
-    uvs: new Float32Array([
-      0, 0,
-      1, 0,
-      1, 1,
-      0, 1
-    ]),
-    indices: new Uint32Array([0, 2, 1, 0, 3, 2])
-  };
 }
 
 function makeMarkerTexture(label, color) {
@@ -687,15 +684,12 @@ export class BoardScene {
     this.selectionTime = 0;
     this.cardTargetEntries = [];
     this.cardTargetTime = 0;
-    this.turnAuraEntries = [];
-    this.turnAuraMaterial = null;
-    this.turnAuraRingMaterial = null;
-    this.turnAuraTexture = null;
-    this.turnAuraGeometry = null;
-    this.turnAuraRingGeometry = null;
-    this.turnAuraKey = null;
-    this.turnAuraTime = 0;
-    this.turnAuraBaseAlpha = 0.9;
+    this.campFires = [];
+    this.campFireTime = 0;
+    this.campIndicatorKey = null;
+    this.campIndicatorTime = 0;
+    this.campIndicator = null;
+    this.turnIndicatorTexture = null;
     this.prefersReducedMotion = false;
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -775,8 +769,9 @@ export class BoardScene {
       this._updateImpactEffects(dtMs);
       this._updateSelection(dtMs);
       if (this.diceTray) this.diceTray.update(dtMs);
+      this._updateCampFires(dtMs);
       if (this.onUpdate) this.onUpdate(dtMs);
-      this._updateTurnAura(dtMs);
+      this._updateCampIndicator(dtMs);
     });
 
     this._onWindowResize = () => {
@@ -1037,9 +1032,32 @@ export class BoardScene {
       }
     }
 
+    this._buildCampFires();
     this._addSummitFigTree();
     this._addLights();
     this._createSharedSceneObjects();
+  }
+
+  _buildCampFires() {
+    this.campFireRoot = new Container3D({ label: 'campfires', parent: this.root });
+    this.campFires = [];
+    for (let color = 0; color < this.layout.playerCount; color++) {
+      const center = this.layout.campCenter(color);
+      this.campFires.push(createCampFire({
+        center,
+        seed: 401 + color * 97,
+        parent: this.campFireRoot
+      }));
+    }
+    this._updateCampFires(0);
+  }
+
+  _updateCampFires(dtMs) {
+    if (!this.campFires || this.campFires.length === 0) return;
+    if (!this.prefersReducedMotion) this.campFireTime += dtMs / 1000;
+    for (const fire of this.campFires) {
+      updateCampFire(fire, this.campFireTime, this.prefersReducedMotion);
+    }
   }
 
   _addSummitFigTree() {
@@ -1083,7 +1101,6 @@ export class BoardScene {
     this.markerRoot = new Container3D({ label: 'markers', parent: this.root });
     this.previewRoot = new Container3D({ label: 'previews', parent: this.root });
     this.impactRoot = new Container3D({ label: 'impact-effects', parent: this.root });
-    this.turnAuraRoot = new Container3D({ label: 'turn-auras', parent: this.root });
     this.selectionGeometry = new TorusGeometry({
       radius: 0.62,
       tube: 0.055,
@@ -1254,149 +1271,87 @@ export class BoardScene {
   }
 
   /**
-   * Show a soft, additive, player-coloured glow beneath all monkeys belonging
-   * to `playerId`. Pass a null player to clear it. Calling repeatedly with the
-   * same player is cheap because the aura group is only rebuilt on change.
+   * Show an animated glowing beacon above the camp belonging to `playerId`.
+   * Pass nulls to clear it. Repeated calls for the same seat are cheap.
    */
-  setTurnAura(playerId, color) {
+  setCampIndicator(playerId, color) {
     const key = playerId === null || playerId === undefined ||
       color === null || color === undefined
       ? null
       : `${playerId}:${color}`;
-    if (key === this.turnAuraKey) return;
-    this.clearTurnAura();
-    this.turnAuraKey = key;
-    if (key === null) return;
-    this._ensureTurnAuraResources();
-    const glowColor = mixColors(color, '#fff8e0', 0.26);
-    this.turnAuraMaterial = new FlatMaterial({
-      label: 'turn-aura-material',
-      baseColor: glowColor,
-      baseColorTexture: this.turnAuraTexture,
+    if (key === this.campIndicatorKey) return;
+    this.clearCampIndicator();
+    this.campIndicatorKey = key;
+    if (key === null || !this.layout || !this.layout.campCenter) return;
+    const center = this.layout.campCenter(playerId);
+    this._ensureCampIndicatorResources();
+    const accent = mixColors(color, '#ffe27a', 0.4);
+    const root = new Container3D({
+      label: 'camp-turn-indicator',
+      position: { x: center.x, y: center.y, z: center.z },
+      parent: this.root
+    });
+    const spriteMaterial = new FlatMaterial({
+      label: 'camp-turn-indicator-glow',
+      baseColor: accent,
+      baseColorTexture: this.turnIndicatorTexture,
       alphaMode: 'blend',
-      alpha: this.turnAuraBaseAlpha,
+      alpha: 0.95,
       doubleSided: true
     });
-    this.turnAuraMaterial.state.blendMode = 'add';
-    const ringColor = mixColors(color, '#fff4d6', 0.14);
-    this.turnAuraRingMaterial = new FlatMaterial({
-      label: 'turn-aura-ring-material',
-      baseColor: ringColor,
-      doubleSided: true
+    spriteMaterial.state.blendMode = 'add';
+    const sprite = new Sprite3D({
+      label: 'camp-turn-indicator-sprite',
+      material: spriteMaterial,
+      width: 2.25,
+      billboardMode: 'spherical',
+      position: { x: 0, y: 2.15, z: 0 },
+      castShadow: false,
+      receiveShadow: false,
+      parent: root
     });
-    for (const view of this.monkeys) {
-      if (view.bananaData.color !== playerId) continue;
-      const root = new Container3D({ label: 'turn-aura' });
-      const mesh = new Mesh3D({
-        label: 'turn-aura-quad',
-        geometry: this.turnAuraGeometry,
-        material: this.turnAuraMaterial,
-        castShadow: false,
-        receiveShadow: false,
-        parent: root
-      });
-      const ring = new Mesh3D({
-        label: 'turn-aura-ring',
-        geometry: this.turnAuraRingGeometry,
-        material: this.turnAuraRingMaterial,
-        rotation: { x: Math.PI / 2, y: 0, z: 0 },
-        position: { x: 0, y: 0.015, z: 0 },
-        castShadow: false,
-        receiveShadow: false,
-        parent: root
-      });
-      this.turnAuraRoot.addChild(root);
-      this.turnAuraEntries.push({
-        view,
-        root,
-        mesh,
-        ring,
-        placeKey: null,
-        normal: { x: 0, y: 1, z: 0 }
-      });
-    }
-    this.turnAuraTime = 0;
-    this._updateTurnAura(0);
+
+    this.campIndicator = {
+      root,
+      sprite,
+      spriteMaterial,
+      baseSpriteY: 2.15,
+      baseSpriteScale: sprite.scale.x
+    };
+    this.campIndicatorTime = 0;
+    this._updateCampIndicator(0);
   }
 
-  clearTurnAura() {
-    for (const entry of this.turnAuraEntries) {
-      if (entry.root.parent) entry.root.parent.removeChild(entry.root);
-      entry.root.destroy({ children: true });
+  clearCampIndicator() {
+    const indicator = this.campIndicator;
+    if (!indicator) {
+      this.campIndicatorKey = null;
+      return;
     }
-    this.turnAuraEntries = [];
-    if (this.turnAuraMaterial) {
-      this.turnAuraMaterial.destroy();
-      this.turnAuraMaterial = null;
-    }
-    if (this.turnAuraRingMaterial) {
-      this.turnAuraRingMaterial.destroy();
-      this.turnAuraRingMaterial = null;
-    }
-    this.turnAuraKey = null;
+    if (indicator.root.parent) indicator.root.parent.removeChild(indicator.root);
+    indicator.root.destroy({ children: true });
+    indicator.spriteMaterial.destroy();
+    this.campIndicator = null;
+    this.campIndicatorKey = null;
   }
 
-  _ensureTurnAuraResources() {
-    if (!this.turnAuraGeometry) {
-      this.turnAuraGeometry = new Geometry3D(buildTurnAuraQuadData());
-    }
-    if (!this.turnAuraTexture) {
-      this.turnAuraTexture = makeTurnAuraTexture();
-    }
-    if (!this.turnAuraRingGeometry) {
-      this.turnAuraRingGeometry = new TorusGeometry({
-        radius: 0.5,
-        tube: 0.035,
-        radialSegments: 8,
-        tubularSegments: 32
-      });
+  _ensureCampIndicatorResources() {
+    if (!this.turnIndicatorTexture) {
+      this.turnIndicatorTexture = makeTurnIndicatorTexture();
     }
   }
 
-  _updateTurnAura(dtMs) {
-    if (!this.turnAuraEntries || this.turnAuraEntries.length === 0) return;
+  _updateCampIndicator(dtMs) {
+    if (!this.campIndicator) return;
     const reduced = this.prefersReducedMotion;
-    if (!reduced) this.turnAuraTime += dtMs / 1000;
-    const wave = reduced ? 0 : Math.sin(this.turnAuraTime * 3.0);
-    const pulse = 1 + wave * 0.055;
-    const boardGlowDiameter = 1.95;
-    const campGlowDiameter = 0.94;
-    const boardRingDiameter = 1.56;
-    const campRingDiameter = 0.9;
-    for (const entry of this.turnAuraEntries) {
-      const view = entry.view;
-      const layer = view.bananaData.layer;
-      const index = view.bananaData.index;
-      const onMountain = layer !== undefined && index !== undefined && this.layout.placeInfo;
-      const placeKey = onMountain ? `${layer}:${index}` : 'camp';
-      if (placeKey !== entry.placeKey) {
-        entry.placeKey = placeKey;
-        if (onMountain) {
-          const info = this.layout.placeInfo(layer, index);
-          entry.normal = info.surfaceNormal;
-          entry.root.quaternion = info.padQuaternion;
-        } else {
-          entry.normal = { x: 0, y: 1, z: 0 };
-          entry.root.quaternion = { x: 0, y: 0, z: 0, w: 1 };
-        }
-      }
-      const normal = entry.normal;
-      const lift = onMountain ? 0.17 : 0.1;
-      entry.root.position.set(
-        view.position.x + normal.x * lift,
-        view.position.y + normal.y * lift,
-        view.position.z + normal.z * lift
-      );
-      const glowDiameter = onMountain ? boardGlowDiameter : campGlowDiameter;
-      const ringDiameter = onMountain ? boardRingDiameter : campRingDiameter;
-      entry.mesh.scale.set(glowDiameter * pulse);
-      entry.ring.scale.set(ringDiameter * pulse);
-      entry.mesh.rotation.y = reduced ? 0 : this.turnAuraTime * 0.28;
-    }
-    if (this.turnAuraMaterial) {
-      this.turnAuraMaterial.alpha =
-        this.turnAuraBaseAlpha * (reduced ? 1 : 0.78 + 0.22 * wave);
-    }
+    if (!reduced) this.campIndicatorTime += dtMs / 1000;
+    const t = reduced ? 0 : this.campIndicatorTime;
+    const indicator = this.campIndicator;
+    const bob = reduced ? 0 : Math.sin(t * 2.4) * 0.12;
+    const pulse = 1 + (reduced ? 0 : Math.sin(t * 3.4) * 0.07);
+    indicator.sprite.position.set(0, indicator.baseSpriteY + bob, 0);
+    indicator.sprite.scale.set(indicator.baseSpriteScale * pulse);
+    indicator.spriteMaterial.alpha = reduced ? 0.96 : 0.84 + 0.12 * Math.sin(t * 3.4);
   }
 
   /** Shockwave ring and dust puffs when a monkey stomps onto a pad. */

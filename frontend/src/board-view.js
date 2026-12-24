@@ -151,29 +151,20 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       this._updateControls();
       this._updateHint();
       this._renderSelection();
-      this._updateTurnAura();
+      this._updateTurnIndicator();
       this.collection.on('add', this._onNewBoardState.bind(this));
       this._updateTurnUI();
       this._restoreRolls();
     },
 
-    _updateTurnAura() {
+    _updateTurnIndicator() {
       if (!this.scene || !this.model) return;
       const winner = this._winnerId();
-      if (winner !== null) {
-        const color = this.playerColors[winner % this.playerColors.length];
-        this.scene.setTurnAura(winner, color);
-        return;
-      }
-      const turnIndex = this.model.get('turnIndex');
-      const hasRoll = Boolean(this.roll && this.roll.turnIndex === turnIndex);
-      if (!hasRoll) {
-        this.scene.setTurnAura(null, null);
-        return;
-      }
-      const activePlayer = this.model.get('currentPlayer');
+      const activePlayer = winner !== null
+        ? winner
+        : this.model.get('currentPlayer');
       const color = this.playerColors[activePlayer % this.playerColors.length];
-      this.scene.setTurnAura(activePlayer, color);
+      this.scene.setCampIndicator(activePlayer, color);
     },
 
     _setupRollButton() {
@@ -1047,7 +1038,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       this._updateTurnUI();
       this._renderHand();
       this._renderOpponentHands();
-      this._updateTurnAura();
+      this._updateTurnIndicator();
       this._setHint('');
     },
 
@@ -1058,7 +1049,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
         roll.turnIndex !== this.model.get('turnIndex')) {
         this.rolling = false;
         this._updateControls();
-        this._updateTurnAura();
+        this._updateTurnIndicator();
         this._updateHint();
         return;
       }
@@ -1069,7 +1060,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       this._updateTurnUI();
       this._renderHand();
       this._renderOpponentHands();
-      this._updateTurnAura();
+      this._updateTurnIndicator();
       this._setHint('Loading moves…');
       this._loadTurnOptions(roll);
     },
@@ -1595,7 +1586,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       this._updateControls();
       this._renderSelection();
       this._renderMarkers();
-      this._updateTurnAura();
+      this._updateTurnIndicator();
       this._updateHint();
     },
 

@@ -1,0 +1,225 @@
+@(devMode: Boolean, buildId: String)
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Dashboard · Banandamonium</title>
+    <meta name="description" content="Your Banandamonium games, open games to join, and finished game history.">
+    <link rel="icon" type="image/png" href="@routes.Assets.at("images/favicon.png")">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@@500;600;700&family=Nunito:wght@@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="@routes.Assets.at("stylesheets/account.css")?v=@buildId" rel="stylesheet"/>
+  </head>
+  <body class="account-page dashboard-page">
+    <header class="dash-header">
+      <div class="dash-header-inner">
+        <a class="brand" href="/dashboard" aria-label="Banandamonium dashboard">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 40 40" fill="none">
+              <path d="M7 31L17 12L22 20L26 15L34 31H7Z" fill="currentColor" opacity="0.28"/>
+              <path d="M6 31L17 10L23 21L27 15L35 31" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M24 11C27 6 33 5 36 7C34 11 30 14 26 14" fill="currentColor"/>
+            </svg>
+          </span>
+          <span class="brand-name">Banandamonium</span>
+        </a>
+
+        <div class="dash-header-actions">
+          <span class="user-chip" title="Signed in player">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="8" r="3.2"/>
+              <path d="M5 20a7 7 0 0 1 14 0"/>
+            </svg>
+            <span id="player-name">Loading…</span>
+          </span>
+          <button id="new-game-button" class="button button-primary button-small" type="button" aria-label="Create a new game">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+            <span>New game</span>
+          </button>
+          <button id="logout-button" class="button button-ghost button-small" type="button" aria-label="Sign out">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 5H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4"/>
+              <path d="M15 8l4 4-4 4M19 12H9"/>
+            </svg>
+            <span>Sign out</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="dash-main">
+      <section class="dash-intro" aria-labelledby="dash-title">
+        <div>
+          <p class="eyebrow eyebrow-dark">Expedition headquarters</p>
+          <h1 id="dash-title">Your games</h1>
+          <p class="dash-subtitle">Jump back into a climb, find an open table, or relive your greatest summit victories.</p>
+        </div>
+        <dl class="stat-strip" aria-label="Game overview">
+          <div class="stat-card">
+            <dt>Active games</dt>
+            <dd id="stat-active">—</dd>
+          </div>
+          <div class="stat-card stat-card-gold">
+            <dt>Your turn</dt>
+            <dd id="stat-turn">—</dd>
+          </div>
+          <div class="stat-card">
+            <dt>Victories</dt>
+            <dd id="stat-wins">—</dd>
+          </div>
+        </dl>
+      </section>
+
+      <div id="dashboard-error" class="form-alert dash-alert" role="alert" tabindex="-1" hidden></div>
+      <div id="dashboard-toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+      <div class="dash-columns">
+        <div class="dash-primary">
+          <section class="dash-section" aria-labelledby="active-title">
+            <div class="section-head">
+              <div>
+                <h2 id="active-title">Active games</h2>
+                <p class="section-sub">Games you are part of right now.</p>
+              </div>
+              <button id="refresh-dashboard" class="icon-button" type="button" aria-label="Refresh active games and history" title="Refresh">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M20 11a8 8 0 1 0-2.2 6.4"/>
+                  <path d="M20 4v7h-7"/>
+                </svg>
+              </button>
+            </div>
+            <div id="active-list" class="game-list" aria-live="polite" aria-busy="true">
+              <div class="loading-card" aria-hidden="true"></div>
+              <div class="loading-card" aria-hidden="true"></div>
+            </div>
+          </section>
+
+          <section class="dash-section" aria-labelledby="history-title">
+            <div class="section-head">
+              <div>
+                <h2 id="history-title">Game history</h2>
+                <p class="section-sub">Finished games you played, newest first.</p>
+              </div>
+            </div>
+            <div id="history-list" class="game-list game-list-history" aria-live="polite" aria-busy="true">
+              <div class="loading-card" aria-hidden="true"></div>
+            </div>
+          </section>
+        </div>
+
+        <aside class="dash-secondary" aria-label="Find and join games">
+          <section class="dash-section search-panel" aria-labelledby="search-title">
+            <div class="section-head">
+              <div>
+                <h2 id="search-title">Find games</h2>
+                <p class="section-sub">Search open games by game ID or player name.</p>
+              </div>
+            </div>
+
+            <form id="search-form" class="search-form" role="search">
+              <label class="sr-only" for="game-search">Search open games</label>
+              <div class="search-input-wrap">
+                <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="6.5"/>
+                  <path d="M16 16l4.5 4.5"/>
+                </svg>
+                <input id="game-search" name="q" type="search" placeholder="Game ID or player name" autocomplete="off" maxlength="80">
+                <button id="search-clear" class="search-clear" type="button" aria-label="Clear search" hidden>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                    <path d="M6 6l12 12M18 6L6 18"/>
+                  </svg>
+                </button>
+              </div>
+              <button id="search-submit" class="button button-secondary" type="submit">Search</button>
+            </form>
+
+            <div id="search-results" class="search-results" aria-live="polite" aria-busy="true">
+              <div class="loading-card loading-card-small" aria-hidden="true"></div>
+            </div>
+
+            <div class="join-id-box">
+              <h3>Have an invite ID?</h3>
+              <p>Join a specific game directly. You will be assigned the next open seat.</p>
+              <form id="join-id-form" class="join-id-form" novalidate>
+                <label class="sr-only" for="join-id-input">Game ID</label>
+                <input id="join-id-input" name="gameId" type="text" placeholder="Game ID" autocomplete="off" maxlength="80" required aria-describedby="join-id-error">
+                <button id="join-id-submit" class="button button-secondary" type="submit">Join</button>
+              </form>
+              <p id="join-id-error" class="field-error" aria-live="polite"></p>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </main>
+
+
+    <dialog id="new-game-dialog" class="modal-dialog" aria-labelledby="new-game-title">
+      <form id="new-game-form" class="modal-card" novalidate>
+        <div class="modal-head">
+          <div>
+            <p class="eyebrow eyebrow-dark">Host a climb</p>
+            <h2 id="new-game-title">Create a new game</h2>
+          </div>
+          <button id="close-new-game" class="icon-button" type="button" aria-label="Close new game dialog">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18"/>
+            </svg>
+          </button>
+        </div>
+
+        <div id="new-game-error" class="form-alert" role="alert" tabindex="-1" hidden></div>
+
+        <div class="field">
+          <label for="new-game-id">Game ID</label>
+          <input id="new-game-id" name="gameId" type="text" autocomplete="off" spellcheck="false" maxlength="64" required aria-describedby="new-game-id-help new-game-id-error">
+          <p id="new-game-id-help" class="field-help">Share this ID (or the invite link) so friends can join. Letters, numbers, hyphens and underscores only.</p>
+          <p id="new-game-id-error" class="field-error" aria-live="polite"></p>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="new-game-players">Players</label>
+            <select id="new-game-players" name="playerCount">
+              <option value="2">2 players</option>
+              <option value="3">3 players</option>
+              <option value="4" selected>4 players</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="new-game-dice">Dice</label>
+            <select id="new-game-dice" name="diceCount">
+              <option value="1">1 die</option>
+              <option value="2" selected>2 dice</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="new-game-stack">Stack limit</label>
+            <select id="new-game-stack" name="maxStack">
+              <option value="1">1 monkey</option>
+              <option value="2" selected>2 monkeys</option>
+              <option value="3">3 monkeys</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="modal-actions">
+          <button id="cancel-new-game" class="button button-ghost" type="button">Cancel</button>
+          <button id="create-game-submit" class="button button-primary" type="submit">
+            <span class="button-label">Create game</span>
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    @if(devMode) {
+      <script src="//localhost:35729/livereload.js?snipver=1"></script>
+    }
+    <script src="@routes.Assets.at("javascripts/dashboard.js")?v=@buildId" defer></script>
+  </body>
+</html>
+

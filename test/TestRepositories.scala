@@ -21,6 +21,14 @@ class InMemoryPlayerRepository extends PlayerRepository {
   override def findByToken(token: String): Future[Option[Player]] =
     Future.successful(playersByName.values.find(_.tokens.contains(token)))
 
+  override def namesForTokens(tokens: List[String]): Future[Map[String, String]] =
+    Future.successful {
+      val wanted = tokens.toSet
+      playersByName.values.flatMap { player =>
+        player.tokens.collect { case token if wanted.contains(token) => token -> player.name }
+      }.toMap
+    }
+
   override def addToken(name: String, token: String): Future[Unit] =
     Future.successful {
       playersByName.get(name).foreach { player =>
@@ -59,13 +67,26 @@ class InMemoryBoardRepository extends BoardRepository {
       boardStates.filter(b => b.playerTokens.exists(tokens.contains))
         .sortBy(_.stateIndex).reverse.toList)
 
+  private def latest(games: List[Board]): List[Board] =
+    games.groupBy(_.gameId).values
+      .flatMap(_.sortBy(b => (b.stateIndex, b.turnIndex)).lastOption)
+      .toList
+
+  override def latestBoardsForTokens(tokens: List[String]): Future[List[Board]] =
+    Future.successful(latest(
+      boardStates.filter(b => b.playerTokens.exists(tokens.contains)).toList))
+
+  override def latestBoards(): Future[List[Board]] =
+    Future.successful(latest(boardStates.toList))
+
   override def addPlayerToken(gameId: String, token: String): Future[Unit] =
     Future.successful {
+      val now = Some(System.currentTimeMillis())
       for (i <- boardStates.indices if boardStates(i).gameId == gameId) {
         val board = boardStates(i)
-        if (!board.playerTokens.contains(token)) {
-          boardStates(i) = board.copy(playerTokens = board.playerTokens :+ token)
-        }
+        boardStates(i) = board.copy(
+          playerTokens = if (board.playerTokens.contains(token)) board.playerTokens else board.playerTokens :+ token,
+          updatedAt = now)
       }
     }
 

@@ -15,7 +15,7 @@ RUN sbt -batch update
 COPY app ./app
 COPY conf ./conf
 COPY public ./public
-COPY --from=frontend /build/public/javascripts/app.js public/javascripts/app.js
+COPY --from=frontend /build/public/javascripts/ public/javascripts/
 RUN sbt -batch stage
 
 # --- Stage 3: runtime --------------------------------------------------------

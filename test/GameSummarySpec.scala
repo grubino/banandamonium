@@ -1,0 +1,78 @@
+import model._
+import org.specs2.mutable.Specification
+
+class GameSummarySpec extends Specification {
+
+  private def board(tokens: List[String],
+                    playerCount: Int = 2,
+                    currentPlayer: Int = 0,
+                    winnerId: Option[Int] = None,
+                    layers: Vector[Vector[Place]] = LayerGenerator.generateLayers(2)): Board =
+    Board(
+      gameId = "summary-test",
+      playerTokens = tokens,
+      layers = layers,
+      monkeyStarts = MonkeyStartGenerator.generateMonkeyStarts(playerCount, 7),
+      maxStack = 2,
+      diceCount = 2,
+      currentPlayer = currentPlayer,
+      turnIndex = 3,
+      playerCount = playerCount,
+      bananaCards = BananaCards.initial(Nil),
+      winnerId = winnerId,
+      createdAt = Some(1000L),
+      updatedAt = Some(2000L))
+
+  "GameSummary" should {
+
+    "describe an open game with available seats" in {
+      val summary = GameSummary.fromBoard(
+        board(List("tok-a"), playerCount = 3),
+        Set("tok-a"),
+        Map("tok-a" -> "alice"))
+      (summary.status must equalTo(GameSummary.Open)) and
+        (summary.joinedPlayers must equalTo(1)) and
+        (summary.openSeats must equalTo(2)) and
+        (summary.yourSeat must beSome(0)) and
+        (summary.yourTurn must beFalse) and
+        (summary.players must equalTo(List(GamePlayer(0, "alice", isYou = true)))) and
+        (summary.createdAt must beSome(1000L)) and
+        (summary.updatedAt must beSome(2000L))
+    }
+
+    "describe an in-progress game and whose turn it is" in {
+      val full = board(List("tok-a", "tok-b"), currentPlayer = 1)
+      val forBob = GameSummary.fromBoard(full, Set("tok-b"), Map("tok-a" -> "alice", "tok-b" -> "bob"))
+      val forAlice = GameSummary.fromBoard(full, Set("tok-a"), Map("tok-a" -> "alice", "tok-b" -> "bob"))
+      (forBob.status must equalTo(GameSummary.InProgress)) and
+        (forBob.yourTurn must beTrue) and
+        (forBob.currentPlayerName must beSome("bob")) and
+        (forAlice.yourTurn must beFalse) and
+        (forAlice.currentPlayerName must beSome("bob"))
+    }
+
+    "treat an old full summit as finished even without a stored winnerId" in {
+      val base = board(List("tok-a", "tok-b"), playerCount = 2)
+      val summit = base.layers.last.head.addMonkeys(List(Monkey(0, 1), Monkey(0, 2)))
+      val layers = base.layers.updated(base.layers.length - 1,
+        base.layers.last.updated(0, summit))
+      val summary = GameSummary.fromBoard(
+        base.copy(layers = layers),
+        Set("tok-b"),
+        Map("tok-a" -> "alice", "tok-b" -> "bob"))
+      (summary.status must equalTo(GameSummary.Finished)) and
+        (summary.winnerId must beSome(0)) and
+        (summary.winnerName must beSome("alice")) and
+        (summary.yourTurn must beFalse)
+    }
+
+    "fall back to a placeholder for unknown participant tokens" in {
+      val summary = GameSummary.fromBoard(
+        board(List("tok-a", "tok-missing")),
+        Set("tok-a"),
+        Map("tok-a" -> "alice"))
+      (summary.players.map(_.name) must equalTo(List("alice", "Unknown player"))) and
+        (summary.openSeats must equalTo(0))
+    }
+  }
+}

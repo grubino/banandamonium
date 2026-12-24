@@ -19,6 +19,8 @@ object JsonFormatters {
   // defaults instead of failing JSON validation.
   implicit val boardFormat: Format[Board] = Json.using[Json.WithDefaultValues].format[Board]
   implicit val diceRollsFormat: Format[DiceRolls] = Json.format[DiceRolls]
+  implicit val gamePlayerFormat: Format[GamePlayer] = Json.format[GamePlayer]
+  implicit val gameSummaryFormat: Format[GameSummary] = Json.format[GameSummary]
   implicit val placeRefFormat: Format[PlaceRef] = Json.format[PlaceRef]
   implicit val moveStepFormat: Format[MoveStep] = Json.format[MoveStep]
   implicit val moveOptionFormat: Format[MoveOption] = Json.format[MoveOption]

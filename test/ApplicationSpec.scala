@@ -41,6 +41,9 @@ class ApplicationSpec extends PlaySpecification {
   private def boardRequest(path: String, token: String) =
     FakeRequest(GET, path).withHeaders("Authorization" -> token)
 
+  private def authRequest(method: String, path: String, token: String) =
+    FakeRequest(method, path).withHeaders("Authorization" -> token)
+
   private def awaitBoard(ctx: TestContext, gameId: String): Board =
     awaitResult(ctx.boards.currentBoard(gameId))
       .getOrElse(throw new IllegalStateException("board not found"))
@@ -397,6 +400,116 @@ class ApplicationSpec extends PlaySpecification {
         (stillPaused.turnIndex mustEqual 0) and
         (status(ctx.controller.endTurn("demo", 0)(FakeRequest(POST, "/endTurn/demo/0"))) mustEqual OK) and
         (awaitBoard(ctx, "demo").turnIndex mustEqual 1)
+    }
+
+    "identify the signed-in player and require a token for /users/me" in {
+      val ctx = new TestContext
+      val token = loggedInToken(ctx, "alice")
+      status(ctx.controller.me(FakeRequest(GET, "/users/me"))) mustEqual UNAUTHORIZED
+      val me = ctx.controller.me(authRequest(GET, "/users/me", token))
+      status(me) mustEqual OK
+      contentAsJson(me) mustEqual Json.obj("name" -> "alice")
+    }
+
+    "list latest active games and finished history without exposing tokens" in {
+      val ctx = new TestContext
+      val alice = loggedInToken(ctx, "alice")
+      val bob = loggedInToken(ctx, "bob")
+
+      status(ctx.controller.createBoard("sprint", 2, 2, 2)(boardRequest("/newBoard/sprint", alice))) mustEqual CREATED
+      status(ctx.controller.joinBoard("sprint")(authRequest(POST, "/boards/sprint/join", bob))) mustEqual OK
+      val sprint = awaitBoard(ctx, "sprint")
+      awaitResult(ctx.boards.insertBoard(sprint.copy(
+        stateIndex = sprint.stateIndex + 1,
+        turnIndex = 7,
+        currentPlayer = 1,
+        updatedAt = Some(System.currentTimeMillis() + 1000))))
+
+      status(ctx.controller.createBoard("finished", 2, 2, 2)(boardRequest("/newBoard/finished", alice))) mustEqual CREATED
+      status(ctx.controller.joinBoard("finished")(authRequest(POST, "/boards/finished/join", bob))) mustEqual OK
+      val finished = awaitBoard(ctx, "finished")
+      awaitResult(ctx.boards.insertBoard(finished.copy(
+        stateIndex = finished.stateIndex + 1,
+        winnerId = Some(0),
+        updatedAt = Some(System.currentTimeMillis() + 2000))))
+
+      val activeResponse = ctx.controller.activeGames(authRequest(GET, "/games/active", alice))
+      status(activeResponse) mustEqual OK
+      val active = contentAsJson(activeResponse).as[List[JsObject]]
+      (active.map(o => (o \ "gameId").as[String]) mustEqual List("sprint")) and
+        ((active.head \ "status").as[String] mustEqual "in_progress") and
+        ((active.head \ "joinedPlayers").as[Int] mustEqual 2) and
+        ((active.head \ "yourSeat").as[Int] mustEqual 0) and
+        ((active.head \ "currentPlayerName").as[String] mustEqual "bob") and
+        ((active.head \ "turnIndex").as[Int] mustEqual 7) and
+        ((active.head \ "players").as[List[JsObject]].map(o => (o \ "name").as[String]) mustEqual List("alice", "bob")) and
+        ((active.head \ "playerTokens").toOption must beNone)
+
+      val historyResponse = ctx.controller.gameHistory(authRequest(GET, "/games/history", bob))
+      status(historyResponse) mustEqual OK
+      val history = contentAsJson(historyResponse).as[List[JsObject]]
+      (history.map(o => (o \ "gameId").as[String]) mustEqual List("finished")) and
+        ((history.head \ "status").as[String] mustEqual "finished") and
+        ((history.head \ "winnerId").as[Int] mustEqual 0) and
+        ((history.head \ "winnerName").as[String] mustEqual "alice") and
+        ((history.head \ "yourSeat").as[Int] mustEqual 1) and
+        ((history.head \ "playerTokens").toOption must beNone)
+    }
+
+    "search open games by id or player name and exclude own or finished games" in {
+      val ctx = new TestContext
+      val alice = loggedInToken(ctx, "alice")
+      val bob = loggedInToken(ctx, "bob")
+      val carol = loggedInToken(ctx, "carol")
+
+      status(ctx.controller.createBoard("open-game", 3, 2, 2)(boardRequest("/newBoard/open-game", alice))) mustEqual CREATED
+      status(ctx.controller.createBoard("full-game", 2, 2, 2)(boardRequest("/newBoard/full-game", alice))) mustEqual CREATED
+      status(ctx.controller.joinBoard("full-game")(authRequest(POST, "/boards/full-game/join", bob))) mustEqual OK
+      status(ctx.controller.createBoard("done-game", 2, 2, 2)(boardRequest("/newBoard/done-game", alice))) mustEqual CREATED
+      status(ctx.controller.joinBoard("done-game")(authRequest(POST, "/boards/done-game/join", bob))) mustEqual OK
+      val done = awaitBoard(ctx, "done-game")
+      awaitResult(ctx.boards.insertBoard(done.copy(stateIndex = done.stateIndex + 1, winnerId = Some(0))))
+      status(ctx.controller.createBoard("open-game", 2, 2, 2)(boardRequest("/newBoard/open-game", alice))) mustEqual CONFLICT
+      status(ctx.controller.createBoard("carol-open", 3, 2, 2)(boardRequest("/newBoard/carol-open", carol))) mustEqual CREATED
+
+      def search(token: String, query: String): List[JsObject] = {
+        val response = ctx.controller.searchGames(query)(authRequest(GET, s"/games/search?q=$query", token))
+        status(response) mustEqual OK
+        contentAsJson(response).as[List[JsObject]]
+      }
+
+      (search(bob, "").map(o => (o \ "gameId").as[String]).toSet mustEqual Set("open-game", "carol-open")) and
+        (search(bob, "OPEN").map(o => (o \ "gameId").as[String]).toSet mustEqual Set("open-game", "carol-open")) and
+        (search(bob, "open-game").map(o => (o \ "gameId").as[String]) mustEqual List("open-game")) and
+        (search(bob, "alice").map(o => (o \ "gameId").as[String]) mustEqual List("open-game")) and
+        (search(bob, "carol").map(o => (o \ "gameId").as[String]) mustEqual List("carol-open")) and
+        (search(bob, "missing").map(o => (o \ "gameId").as[String]) mustEqual Nil) and
+        (search(alice, "").map(o => (o \ "gameId").as[String]) mustEqual List("carol-open")) and
+        (search(bob, "").forall(o => (o \ "playerTokens").toOption.isEmpty) must beTrue)
+    }
+
+    "reject joining finished games and keep a returning player in their existing seat" in {
+      val ctx = new TestContext
+      val alice = loggedInToken(ctx, "alice")
+      val bob = loggedInToken(ctx, "bob")
+
+      status(ctx.controller.createBoard("over", 2, 2, 2)(boardRequest("/newBoard/over", alice))) mustEqual CREATED
+      val over = awaitBoard(ctx, "over")
+      awaitResult(ctx.boards.insertBoard(over.copy(
+        stateIndex = over.stateIndex + 1,
+        winnerId = Some(0))))
+      val joinedFinished = ctx.controller.joinBoard("over")(authRequest(POST, "/boards/over/join", bob))
+      status(joinedFinished) mustEqual CONFLICT
+      (contentAsJson(joinedFinished) \ "error").as[String] mustEqual "game is already finished"
+      (awaitBoard(ctx, "over").playerTokens mustEqual List(alice))
+
+      status(ctx.controller.createBoard("seat-test", 2, 2, 2)(boardRequest("/newBoard/seat-test", alice))) mustEqual CREATED
+      val secondAliceToken = loggedInToken(ctx, "alice", "secret")
+      val repeatedJoin = ctx.controller.joinBoard("seat-test")(
+        authRequest(POST, "/boards/seat-test/join", secondAliceToken))
+      status(repeatedJoin) mustEqual OK
+      (contentAsJson(repeatedJoin) \ "playerId").as[Int] mustEqual 0
+      (awaitBoard(ctx, "seat-test").playerTokens mustEqual List(alice))
     }
   }
 

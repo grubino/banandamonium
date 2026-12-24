@@ -71,35 +71,106 @@ class Banandamonium @Inject() (
 
   def createBoard(id: String, playerCount: Int, diceCount: Int, maxStack: Int): Action[AnyContent] =
     Authenticated.async { implicit request =>
-      val newBoard = Board(
-        gameId = id,
-        playerTokens = List(request.token),
-        layers = LayerGenerator.generateLayers(playerCount),
-        monkeyStarts = MonkeyStartGenerator.generateMonkeyStarts(playerCount, 7),
-        maxStack = maxStack,
-        diceCount = diceCount,
-        currentPlayer = 0,
-        turnIndex = 0,
-        playerCount = playerCount,
-        bananaCards = BananaCards.initial(BananaDeck.shuffled()))
-      boards.insertBoard(newBoard).map(_ => Created(Json.toJson(newBoard)))
+      boards.currentBoard(id).flatMap {
+        case Some(_) =>
+          Future.successful(Conflict(Json.obj("error" -> "game id already exists")))
+        case None =>
+          val now = System.currentTimeMillis()
+          val newBoard = Board(
+            gameId = id,
+            playerTokens = List(request.token),
+            layers = LayerGenerator.generateLayers(playerCount),
+            monkeyStarts = MonkeyStartGenerator.generateMonkeyStarts(playerCount, 7),
+            maxStack = maxStack,
+            diceCount = diceCount,
+            currentPlayer = 0,
+            turnIndex = 0,
+            playerCount = playerCount,
+            bananaCards = BananaCards.initial(BananaDeck.shuffled()),
+            createdAt = Some(now),
+            updatedAt = Some(now))
+          boards.insertBoard(newBoard).map(_ => Created(Json.toJson(newBoard)))
+      }
     }
 
   def joinBoard(id: String): Action[AnyContent] = Authenticated.async { implicit request =>
     boards.currentBoard(id).flatMap {
       case None => Future.successful(NotFound("board " + id + " doesn't exist"))
-      case Some(board) if board.playerTokens.contains(request.token) =>
-        Future.successful(Ok(Json.obj("playerId" -> board.playerTokens.indexOf(request.token))))
-      case Some(board) if board.playerTokens.length >= board.playerCount =>
-        Future.successful(Conflict(Json.obj("error" -> "board is full")))
       case Some(board) =>
-        val seat = board.playerTokens.length
-        boards.addPlayerToken(id, request.token).map(_ => Ok(Json.obj("playerId" -> seat)))
+        val existingSeat = board.playerTokens.indexWhere(request.player.tokens.contains)
+        if (existingSeat >= 0) {
+          Future.successful(Ok(Json.obj("playerId" -> existingSeat)))
+        } else if (board.hasWinner) {
+          Future.successful(Conflict(Json.obj("error" -> "game is already finished")))
+        } else if (board.playerTokens.length >= board.playerCount) {
+          Future.successful(Conflict(Json.obj("error" -> "board is full")))
+        } else {
+          val seat = board.playerTokens.length
+          boards.addPlayerToken(id, request.token).map(_ => Ok(Json.obj("playerId" -> seat)))
+        }
     }
   }
 
   def getTokenBoards: Action[AnyContent] = Authenticated.async { implicit request =>
     boards.boardsForTokens(request.player.tokens).map(bs => Ok(Json.toJson(bs)))
+  }
+
+  def me: Action[AnyContent] = Authenticated { implicit request =>
+    Ok(Json.obj("name" -> request.player.name))
+  }
+
+  private def sortedSummaries(summaries: List[GameSummary]): List[GameSummary] =
+    summaries.sortWith { (left, right) =>
+      val leftTime = left.updatedAt.getOrElse(Long.MinValue)
+      val rightTime = right.updatedAt.getOrElse(Long.MinValue)
+      if (leftTime != rightTime) leftTime > rightTime else left.gameId < right.gameId
+    }
+
+  def activeGames: Action[AnyContent] = Authenticated.async { implicit request =>
+    boards.latestBoardsForTokens(request.player.tokens).flatMap { latest =>
+      val callerTokens = request.player.tokens.toSet
+      players.namesForTokens(latest.flatMap(_.playerTokens).distinct).map { names =>
+        val summaries = latest
+          .map(GameSummary.fromBoard(_, callerTokens, names))
+          .filter(s => s.status != GameSummary.Finished && s.yourSeat.isDefined)
+        Ok(Json.toJson(sortedSummaries(summaries)))
+      }
+    }
+  }
+
+  def gameHistory: Action[AnyContent] = Authenticated.async { implicit request =>
+    boards.latestBoardsForTokens(request.player.tokens).flatMap { latest =>
+      val callerTokens = request.player.tokens.toSet
+      players.namesForTokens(latest.flatMap(_.playerTokens).distinct).map { names =>
+        val summaries = latest
+          .map(GameSummary.fromBoard(_, callerTokens, names))
+          .filter(s => s.status == GameSummary.Finished && s.yourSeat.isDefined)
+        Ok(Json.toJson(sortedSummaries(summaries)))
+      }
+    }
+  }
+
+  def searchGames(q: String): Action[AnyContent] = Authenticated.async { implicit request =>
+    boards.latestBoards().flatMap { latest =>
+      val callerTokens = request.player.tokens.toSet
+      val joinable = latest.filter { board =>
+        !board.hasWinner &&
+          board.playerTokens.length < board.playerCount &&
+          !board.playerTokens.exists(callerTokens.contains)
+      }
+      players.namesForTokens(joinable.flatMap(_.playerTokens).distinct).map { names =>
+        val needle = Option(q).getOrElse("").trim.toLowerCase
+        val summaries = joinable
+          .map(GameSummary.fromBoard(_, callerTokens, names))
+          .filter(s => s.status == GameSummary.Open)
+          .filter { summary =>
+            needle.isEmpty ||
+              summary.gameId.toLowerCase.contains(needle) ||
+              summary.players.exists(_.name.toLowerCase.contains(needle))
+          }
+        Ok(Json.toJson(sortedSummaries(summaries).take(20)))
+      }
+    }
   }
 
   private def newRoll(gameId: String, turnIndex: Int, diceCount: Int): DiceRolls =
@@ -269,9 +340,19 @@ class Banandamonium @Inject() (
     Ok(views.html.banandamonium(gameId, playerId, environment.mode == Mode.Dev, buildId))
   }
 
-  def loginView: Action[AnyContent] = Action { Ok("under construction") }
+  private def authView(mode: String): Action[AnyContent] =
+    Action { Ok(views.html.auth(mode, environment.mode == Mode.Dev, buildId)) }
 
-  def createBoardView(playerId: Int): Action[AnyContent] = Action { Ok("under construction") }
+  def rootRedirect: Action[AnyContent] = Action { Redirect("/login") }
+
+  def loginView: Action[AnyContent] = authView("login")
+
+  def signupView: Action[AnyContent] = authView("signup")
+
+  def dashboardView: Action[AnyContent] =
+    Action { Ok(views.html.dashboard(environment.mode == Mode.Dev, buildId)) }
+
+  def mainMenuRedirect: Action[AnyContent] = Action { Redirect("/dashboard") }
 
   def healthcheck: Action[AnyContent] = Action { Ok("SUCCESS") }
 }

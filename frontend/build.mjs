@@ -11,5 +11,5 @@ if (watch) {
   console.log('watching frontend/src ...');
 } else {
   await build(options);
-  console.log('built public/javascripts/app.js');
+  console.log('built public/javascripts/{app,auth,dashboard}.js');
 }

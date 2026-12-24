@@ -2,10 +2,14 @@ package repositories
 
 import javax.inject.{Inject, Singleton}
 import model.{Board, DiceRolls, Turn}
+import org.bson.BsonDocument
 import org.mongodb.scala._
+import org.mongodb.scala.bson.conversions.Bson
+import org.mongodb.scala.model.Aggregates
+import org.mongodb.scala.model.BsonField
 import org.mongodb.scala.model.Filters.{and, equal, in}
-import org.mongodb.scala.model.Sorts.{descending, orderBy}
-import org.mongodb.scala.model.Updates.addToSet
+import org.mongodb.scala.model.Sorts.{ascending, descending, orderBy}
+import org.mongodb.scala.model.Updates.{addToSet, combine, set}
 
 import scala.concurrent.{ExecutionContext, Future}
 
@@ -20,6 +24,12 @@ trait BoardRepository {
 
   /** Boards where any of the given player tokens participates. */
   def boardsForTokens(tokens: List[String]): Future[List[Board]]
+
+  /** Latest stored state for each game the given player tokens participate in. */
+  def latestBoardsForTokens(tokens: List[String]): Future[List[Board]]
+
+  /** Latest stored state for every game. */
+  def latestBoards(): Future[List[Board]]
 
   def addPlayerToken(gameId: String, token: String): Future[Unit]
 
@@ -64,8 +74,27 @@ class MongoBoardRepository @Inject() (mongo: MongoSupport)(implicit ec: Executio
       .sort(orderBy(descending("stateIndex"), descending("turnIndex")))
       .toFuture().map(_.toList)
 
+  private val latestBoardPipeline: List[Bson] = List(
+    Aggregates.sort(orderBy(ascending("gameId"), descending("stateIndex"), descending("turnIndex"))),
+    Aggregates.group("$gameId",
+      BsonField("board", BsonDocument.parse("""{"$first":"$$ROOT"}"""))),
+    Aggregates.replaceRoot("$board")
+  )
+
+  override def latestBoardsForTokens(tokens: List[String]): Future[List[Board]] =
+    if (tokens.isEmpty) Future.successful(Nil)
+    else boards.aggregate(
+      Aggregates.`match`(in("playerTokens", tokens: _*)) :: latestBoardPipeline
+    ).toFuture().map(_.toList)
+
+  override def latestBoards(): Future[List[Board]] =
+    boards.aggregate(latestBoardPipeline).toFuture().map(_.toList)
+
   override def addPlayerToken(gameId: String, token: String): Future[Unit] =
-    boards.updateMany(equal("gameId", gameId), addToSet("playerTokens", token)).toFuture().map(_ => ())
+    boards.updateMany(
+      equal("gameId", gameId),
+      combine(addToSet("playerTokens", token), set("updatedAt", System.currentTimeMillis()))
+    ).toFuture().map(_ => ())
 
   override def currentRolls(gameId: String): Future[Option[DiceRolls]] =
     diceRolls.find(equal("gameId", gameId)).sort(descending("turnIndex")).first().toFutureOption()

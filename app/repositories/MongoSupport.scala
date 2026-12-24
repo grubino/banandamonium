@@ -63,6 +63,12 @@ class MongoSupport @Inject() (configuration: Configuration, lifecycle: Applicati
       players.createIndex(Indexes.ascending("name"), IndexOptions().unique(true)),
       players.createIndex(Indexes.ascending("tokens")),
       boards.createIndex(Indexes.compoundIndex(Indexes.ascending("gameId"), Indexes.descending("turnIndex"))),
+      boards.createIndex(
+        Indexes.compoundIndex(
+          Indexes.ascending("gameId"),
+          Indexes.descending("stateIndex"),
+          Indexes.descending("turnIndex"))),
+      boards.createIndex(Indexes.ascending("playerTokens")),
       turns.createIndex(
         Indexes.compoundIndex(Indexes.descending("turnIndex"), Indexes.descending("gameId")),
         IndexOptions().unique(true)),

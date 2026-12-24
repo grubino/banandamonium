@@ -16,6 +16,10 @@ dist
 node_modules
 public/javascripts/app.js
 public/javascripts/app.js.map
+public/javascripts/auth.js
+public/javascripts/auth.js.map
+public/javascripts/dashboard.js
+public/javascripts/dashboard.js.map
 .metals
 .bsp
 .bloop
