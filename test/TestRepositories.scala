@@ -38,13 +38,15 @@ class InMemoryBoardRepository extends BoardRepository {
   def turns: List[Turn] = turnStates.toList
 
   override def currentBoard(gameId: String): Future[Option[Board]] =
-    Future.successful(boardStates.filter(_.gameId == gameId).sortBy(_.turnIndex).lastOption)
+    Future.successful(boardStates.filter(_.gameId == gameId).sortBy(_.stateIndex).lastOption)
 
   override def boardAtTurn(gameId: String, turnIndex: Int): Future[Option[Board]] =
-    Future.successful(boardStates.find(b => b.gameId == gameId && b.turnIndex == turnIndex))
+    Future.successful(
+      boardStates.filter(b => b.gameId == gameId && b.turnIndex == turnIndex)
+        .sortBy(_.stateIndex).lastOption)
 
   override def allBoards(gameId: String): Future[List[Board]] =
-    Future.successful(boardStates.filter(_.gameId == gameId).sortBy(_.turnIndex).reverse.toList)
+    Future.successful(boardStates.filter(_.gameId == gameId).sortBy(_.stateIndex).reverse.toList)
 
   override def insertBoard(board: Board): Future[Unit] =
     Future.successful {
@@ -55,7 +57,7 @@ class InMemoryBoardRepository extends BoardRepository {
   override def boardsForTokens(tokens: List[String]): Future[List[Board]] =
     Future.successful(
       boardStates.filter(b => b.playerTokens.exists(tokens.contains))
-        .sortBy(_.turnIndex).reverse.toList)
+        .sortBy(_.stateIndex).reverse.toList)
 
   override def addPlayerToken(gameId: String, token: String): Future[Unit] =
     Future.successful {

@@ -246,8 +246,10 @@ class BoardSpec extends Specification {
       val newBoard = lingo.parseAll(lingo.monkeyExpr, "move (aColor:*:*:1, 3)")
       newBoard.map {
         b =>
-          b.layers(0)(1).monkeys must haveLength(1)
-          b.layers(0)(2).monkeys must haveLength(1)
+          b.layers(0)(1).monkeys must haveLength(0)
+          b.layers(0)(0).monkeys must haveLength(0)
+          b.layers(0)(3).monkeys must haveLength(1)
+          b.layers(0)(4).monkeys must haveLength(1)
       }.getOrElse(throw new IllegalStateException("parser did not return a board"))
     }
     "allow monkeytalk to swap two monkeys" in {

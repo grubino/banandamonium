@@ -1,5 +1,8 @@
 export const SPIRAL_TURNS = 5;
 export const SPIRAL_END = SPIRAL_TURNS + 0.35;
+/** Path-distance between consecutive banana-card spaces. */
+export const BANANA_SPACE_SPACING = 6;
+const OUTER_SIDE_LENGTH = 4;
 
 /**
  * Builds the spiral-mountain layout: layers 0-4 each occupy one full turn of
@@ -81,6 +84,56 @@ export function nextSpace(layer, index, layers) {
 }
 
 /** Logical path (place-centre points) a piece follows for a one-space step. */
+/** Total number of places on the linear spiral path, including the summit. */
+export function pathLength(layers) {
+  return (layers || []).reduce((sum, layer) => sum + layer.length, 0);
+}
+
+/** Linear path index for a layer/place (mirrors LayerGenerator.pathIndex). */
+export function pathIndex(layer, index, layers) {
+  let prefix = 0;
+  for (let i = 0; i < layer; i++) prefix += layers[i].length;
+  return prefix + index;
+}
+
+/** Inverse of pathIndex; returns `{ layer, index }` or null. */
+export function placeAtPathIndex(position, layers) {
+  if (!layers || position < 0) return null;
+  let remaining = position;
+  for (let layer = 0; layer < layers.length; layer++) {
+    if (remaining < layers[layer].length) return { layer, index: remaining };
+    remaining -= layers[layer].length;
+  }
+  return null;
+}
+
+/**
+ * Banana-card spaces: the first is one path step after the furthest-ahead
+ * starting entrance (playerCount - 1's outer-layer entrance), then one every
+ * BANANA_SPACE_SPACING path spaces, stopping before the summit. Mirrors
+ * LayerGenerator.bananaCardSpaces on the server.
+ */
+export function bananaCardSpaces(layers, playerCount) {
+  if (!layers || layers.length === 0 || !layers[0] || layers[0].length === 0) return [];
+  const count = playerCount !== undefined
+    ? playerCount
+    : layers[0].length / OUTER_SIDE_LENGTH;
+  if (!Number.isInteger(count) || count <= 0) return [];
+  const total = pathLength(layers);
+  if (total <= 1) return [];
+  const first = OUTER_SIDE_LENGTH * (count - 1) + 1;
+  const spaces = [];
+  for (let index = first; index < total - 1; index += BANANA_SPACE_SPACING) {
+    const place = placeAtPathIndex(index, layers);
+    if (place) spaces.push(place);
+  }
+  return spaces;
+}
+
+export function bananaSpaceKey(layer, index) {
+  return `${layer}:${index}`;
+}
+
 export function transitionPath(fromLayer, fromIndex, toLayer, toIndex, layers, geometry, samples = 24) {
   const tFrom = placeParameter(fromLayer, fromIndex, layers);
   const tTo = placeParameter(toLayer, toIndex, layers);
@@ -118,4 +171,26 @@ export function buildMoveWaypoints(centerPoints, target, centerTarget, blendCoun
     waypoints[waypoints.length - 1] = { x: target.x, y: target.y, z: target.z };
   }
   return waypoints;
+}
+
+/**
+ * Waypoints for direct card transitions. Slides (`Updraft` / `Banana Peel`)
+ * go straight from source to target (directly up or down the cone), while
+ * swaps hop over `clearance` in one arc instead of following the spiral.
+ */
+export function directMotionWaypoints(from, target, style, clearance = 0, arcHeight = 0.75) {
+  const start = { x: from.x, y: from.y, z: from.z };
+  const end = { x: target.x, y: target.y, z: target.z };
+  if (style !== 'swap') return [start, end];
+  const midX = (from.x + target.x) / 2;
+  const midZ = (from.z + target.z) / 2;
+  return [
+    start,
+    {
+      x: midX,
+      y: Math.max(from.y, target.y, clearance) + arcHeight,
+      z: midZ
+    },
+    end
+  ];
 }

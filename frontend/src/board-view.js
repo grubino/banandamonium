@@ -1,12 +1,19 @@
 import $ from './ui.js';
 import Backbone from 'backbone';
 import { createBoardCollection } from './model.js';
-import { buildMoveWaypoints, entranceIndex } from './board-geometry.js';
-import { createMountainLayout } from './board-layout-3d.js';
+import { buildMoveWaypoints, directMotionWaypoints, entranceIndex } from './board-geometry.js';
+import { createMountainLayout, terrainHeightAt } from './board-layout-3d.js';
 import { BoardScene } from './board-scene.js';
 
 const PLAYER_COLORS = [0xd1495b, 0x3a7ca5, 0x2e8b57, 0x7b61a8, 0xe07b39, 0x2a9d8f];
-const STEP_TWEEN_MS = 200;
+const BANANA_HAND_LIMIT = 7;
+const STEP_TWEEN_MS = 340;
+const HOME_TWEEN_MS = 420;
+const KNOCK_TWEEN_MS = 520;
+const KNOCK_ARC_HEIGHT = 1.2;
+const DIRECT_SLIDE_TWEEN_MS = 420;
+const SWAP_TWEEN_MS = 480;
+const SWAP_ARC_HEIGHT = 0.75;
 
 class TweenManager {
   constructor() {
@@ -117,6 +124,10 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       this.deferredBoard = null;
       this.restoringRolls = false;
       this.rolling = false;
+      this.playingCard = false;
+      this.cardTargeting = null;
+      this.turnNotice = '';
+      this.claimingStuck = false;
     },
 
     async render() {
@@ -140,9 +151,23 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       this._updateControls();
       this._updateHint();
       this._renderSelection();
+      this._updateTurnAura();
       this.collection.on('add', this._onNewBoardState.bind(this));
       this._updateTurnUI();
       this._restoreRolls();
+    },
+
+    _updateTurnAura() {
+      if (!this.scene || !this.model) return;
+      const turnIndex = this.model.get('turnIndex');
+      const hasRoll = Boolean(this.roll && this.roll.turnIndex === turnIndex);
+      if (!hasRoll) {
+        this.scene.setTurnAura(null, null);
+        return;
+      }
+      const activePlayer = this.model.get('currentPlayer');
+      const color = this.playerColors[activePlayer % this.playerColors.length];
+      this.scene.setTurnAura(activePlayer, color);
     },
 
     _setupRollButton() {
@@ -214,12 +239,276 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       $('#move-hint').text(text);
     },
 
+    _bananaCards() {
+      return this.model.get('bananaCards') || { deck: [], active: [], discard: [] };
+    },
+
+    _hand() {
+      const mine = this._bananaCards().active || [];
+      return mine.filter(card =>
+        card.owner !== null && card.owner !== undefined && Number(card.owner) === playerId);
+    },
+
+    _isAwaitingEndTurn() {
+      return Boolean(this.model.get('awaitingEndTurn'));
+    },
+
+    _canPlayCards() {
+      return Boolean(this.model) &&
+        this.model.get('currentPlayer') === playerId &&
+        !this.moveInProgress &&
+        !this.rolling &&
+        !this.pending &&
+        !this.playingCard;
+    },
+
     _canSelect() {
       return Boolean(this.turnOptions) &&
         !this.moveInProgress &&
         !this.rolling &&
+        !this.cardTargeting &&
+        !this._isAwaitingEndTurn() &&
         this.model.get('currentPlayer') === playerId &&
         !(this.pending && this.pending.readyToConfirm);
+    },
+
+    _cardTargetCandidates(card) {
+      return this.sprites.filter(sprite => {
+        const { layer, index, color } = sprite.bananaData;
+        if (layer === undefined || index === undefined) return false;
+        const own = color === playerId;
+        switch (card.targetFilter || 'none') {
+          case 'own':
+          case 'twoOwn':
+            return own;
+          case 'any':
+          case 'twoAny':
+            return true;
+          default:
+            return false;
+        }
+      });
+    },
+
+    _renderHand() {
+      const host = $('#banana-hand');
+      if (!host.length || !this.model) return;
+      const isTurn = this.model.get('currentPlayer') === playerId;
+      const hand = this._hand();
+      host.empty();
+      if (!isTurn) {
+        host.prop('hidden', true).hide();
+        return;
+      }
+      host.prop('hidden', false).show();
+      const summary = $('<div class="hand-summary"></div>')
+        .text(`Your banana cards · ${hand.length} / ${BANANA_HAND_LIMIT}`);
+      host.append(summary);
+      if (hand.length === 0) {
+        host.append($('<div class="hand-empty"></div>').text('No cards yet'));
+        return;
+      }
+      const cardsEl = $('<div class="hand-cards"></div>');
+      const canPlay = this._canPlayCards();
+      const targetedId = this.cardTargeting ? this.cardTargeting.card.id : null;
+      const count = hand.length;
+      const middle = (count - 1) / 2;
+      const angleStep = count > 1 ? Math.min(5, 32 / count) : 0;
+      hand.forEach((card, index) => {
+        const offset = index - middle;
+        const angle = offset * angleStep;
+        const lift = Math.abs(offset) * 3;
+        const button = $('<button type="button" class="banana-card"></button>')
+          .attr('data-card-id', card.id)
+          .attr('aria-label', `${card.name || 'Banana card'}: ${card.text || ''}`)
+          .css({
+            '--fan-angle': `${angle}deg`,
+            '--fan-lift': `${lift}px`,
+            'z-index': String(10 + index)
+          });
+        if (targetedId !== null && targetedId === card.id) button.addClass('selected');
+        if (!canPlay || (targetedId !== null && targetedId !== card.id)) {
+          button.prop('disabled', true);
+        }
+        button.on('click', event => {
+          event.preventDefault();
+          if (targetedId !== null && targetedId !== card.id) return;
+          this._onCardClick(card);
+        });
+        button.append('<span class="card-corner top">🍌</span>');
+        button.append($('<span class="card-title"></span>').text(card.name || 'Banana Card'));
+        button.append('<span class="card-suit">🍌</span>');
+        button.append($('<span class="card-text"></span>').text(card.text || ''));
+        button.append('<span class="card-corner bottom">🍌</span>');
+        cardsEl.append(button);
+      });
+      host.append(cardsEl);
+    },
+
+    _renderOpponentHands() {
+      const host = $('#banana-opponents');
+      if (!host.length || !this.model) return;
+      host.empty();
+      const playerCount = this.model.get('playerCount') || 0;
+      const active = this._bananaCards().active || [];
+      for (let seat = 0; seat < playerCount; seat++) {
+        if (seat === playerId) continue;
+        const count = active.filter(card =>
+          card.owner !== null && card.owner !== undefined && Number(card.owner) === seat).length;
+        if (count <= 0) continue;
+        const color = PLAYER_COLORS[seat % PLAYER_COLORS.length];
+        const cssColor = `#${color.toString(16).padStart(6, '0')}`;
+        const badge = $('<div class="opponent-hand"></div>')
+          .attr('title', `Player ${seat + 1} has ${count} banana card${count === 1 ? '' : 's'}`);
+        badge.append($('<span class="opponent-dot"></span>').css('background', cssColor));
+        badge.append($('<span class="opponent-name"></span>').text(`P${seat + 1}`));
+        badge.append('<span class="mini-card-back"></span>');
+        badge.append($('<span class="opponent-count"></span>').text(`×${count}`));
+        host.append(badge);
+      }
+    },
+
+    _refreshCardTargetVisuals() {
+      if (!this.scene || !this.cardTargeting) return;
+      this.scene.setCardTargets(this.cardTargeting.candidates, this.cardTargeting.targets);
+    },
+
+    _cardTargetsReady() {
+      return Boolean(this.cardTargeting) &&
+        this.cardTargeting.targets.length === this.cardTargeting.card.targets;
+    },
+
+    _onCardClick(card) {
+      if (!this._canPlayCards()) return;
+      if (this.cardTargeting) {
+        if (this.cardTargeting.card.id === card.id) this._cancelCardTargeting();
+        return;
+      }
+      const candidates = this._cardTargetCandidates(card);
+      if (card.targets > 0 && candidates.length < card.targets) {
+        this._setHint(`Not enough valid pieces on the board for ${card.name}.`);
+        return;
+      }
+      this.selectedSprite = null;
+      this.pending = null;
+      this.cardTargeting = { card, targets: [], candidates };
+      if (this.scene) {
+        this.scene.setSelection(null);
+        this.scene.clearPreviewPaths();
+        if (card.targets > 0) this._refreshCardTargetVisuals();
+        else this.scene.clearCardTargets();
+      }
+      this._renderMarkers();
+      this._updateControls();
+      this._updateHint();
+    },
+
+    _cancelCardTargeting() {
+      if (!this.cardTargeting) return;
+      this.cardTargeting = null;
+      if (this.scene) this.scene.clearCardTargets();
+      this._updateControls();
+      this._updateHint();
+      this._renderMarkers();
+    },
+
+    _onCardTargetSelect(view) {
+      if (!this.cardTargeting || !view) return;
+      const targeting = this.cardTargeting;
+      if (!targeting.candidates.includes(view)) return;
+      const existing = targeting.targets.indexOf(view);
+      if (existing !== -1) {
+        targeting.targets.splice(existing, 1);
+        this._refreshCardTargetVisuals();
+        this._updateControls();
+        this._updateHint();
+        return;
+      }
+      if (targeting.targets.length >= targeting.card.targets) {
+        this._setHint(`${targeting.card.name} already has all its targets — deselect one first.`);
+        return;
+      }
+      const samePlace = targeting.targets.some(other =>
+        other.bananaData.layer === view.bananaData.layer &&
+        other.bananaData.index === view.bananaData.index);
+      if (samePlace && !targeting.card.allowSamePlaceTargets) {
+        this._setHint('Pick two different spaces.');
+        return;
+      }
+      targeting.targets.push(view);
+      this._refreshCardTargetVisuals();
+      this._updateControls();
+      this._updateHint();
+    },
+
+    _confirmCardPlay() {
+      if (!this._canPlayCards() || !this._cardTargetsReady()) return;
+      const { card, targets } = this.cardTargeting;
+      this._playCard(card, targets.map(view => view.bananaData.monkeyId));
+    },
+
+    async _playCard(card, targetIds) {
+      if (this.playingCard || this.moveInProgress) return;
+      this.playingCard = true;
+      this.moveInProgress = true;
+      this.turnNotice = '';
+      const turnIndex = this.model.get('turnIndex');
+      const hadRoll = Boolean(this.roll && this.roll.turnIndex === turnIndex);
+      this.cardTargeting = null;
+      if (this.scene) {
+        this.scene.clearCardTargets();
+        this.scene.setSelection(null);
+      }
+      if (hadRoll) this.turnOptions = null;
+      this._updateControls();
+      this._setHint(`Playing ${card.name}…`);
+      try {
+        const response = await fetch(`/card/${gameId}/${playerId}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cardId: card.id, targets: targetIds })
+        });
+        if (!response.ok) {
+          throw new Error(`${response.status} ${await response.text()}`);
+        }
+        await this.collection.fetch();
+      } catch (error) {
+        alert('could not play card: ' + error.message);
+        if (hadRoll && this.roll && this.roll.turnIndex === this.model.get('turnIndex')) {
+          this._loadTurnOptions(this.roll);
+        }
+      } finally {
+        this.playingCard = false;
+        this.moveInProgress = false;
+        this._flushDeferredBoard();
+        this._renderMarkers();
+        this._updateControls();
+        this._updateHint();
+      }
+    },
+
+    async _endTurn() {
+      if (this.moveInProgress || !this._isAwaitingEndTurn() ||
+        this.model.get('currentPlayer') !== playerId) return;
+      this.moveInProgress = true;
+      this.turnNotice = '';
+      this._updateControls();
+      this._setHint('Ending turn…');
+      try {
+        const response = await fetch(`/endTurn/${gameId}/${playerId}`, { method: 'POST' });
+        if (!response.ok) {
+          throw new Error(`${response.status} ${await response.text()}`);
+        }
+        await this.collection.fetch();
+      } catch (error) {
+        alert('could not end turn: ' + error.message);
+      } finally {
+        this.moveInProgress = false;
+        this._flushDeferredBoard();
+        this._renderMarkers();
+        this._updateControls();
+        this._updateHint();
+      }
     },
 
     _reservedSprites() {
@@ -271,7 +560,12 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     },
 
     _onMonkeyPointerDown(view) {
-      if (!view || !view.bananaData || view.bananaData.color !== playerId) return;
+      if (!view || !view.bananaData) return;
+      if (this.cardTargeting) {
+        this._onCardTargetSelect(view);
+        return;
+      }
+      if (view.bananaData.color !== playerId) return;
       if (!this._canSelect()) return;
       if (this._reservedSprites().has(view)) {
         this._setHint('That piece is already part of your move — choose another.');
@@ -480,6 +774,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     async _confirmStagedMove() {
       if (!this.pending || !this.pending.readyToConfirm || this.moveInProgress) return;
       const pending = this.pending;
+      const partialAward = Boolean(this.turnOptions && this.turnOptions.partial);
       this.moveInProgress = true;
       this.selectedSprite = null;
       this._updateControls();
@@ -497,7 +792,11 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
             await this._animateSprites(staged.sprites, staged.step.target);
           }
         }
-        await this._submitMoves(payloadMoves);
+        const submitted = await this._submitMoves(payloadMoves);
+        if (submitted && partialAward) {
+          this.turnNotice = 'No way to use all dice — you earned a banana card. Play it or end your turn.';
+          this._updateHint();
+        }
       } finally {
         this.moveInProgress = false;
         this._flushDeferredBoard();
@@ -507,7 +806,28 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     _updateControls() {
       $('#dice-box .action-button').remove();
       this._updateTurnUI();
+      this._renderHand();
+      this._renderOpponentHands();
       if (this.moveInProgress) return;
+      if (this.cardTargeting) {
+        const ready = this._cardTargetsReady();
+        const confirm = $('<button id="confirm-card-button" class="action-button primary-button" type="button"></button>')
+          .text(`Play ${this.cardTargeting.card.name}`)
+          .prop('disabled', !ready)
+          .click(() => this._confirmCardPlay());
+        const cancel = $('<button id="cancel-card-button" class="action-button" type="button"></button>')
+          .text('Cancel')
+          .click(() => this._cancelCardTargeting());
+        $('#dice-box').append(confirm, cancel);
+        return;
+      }
+      if (this.model.get('currentPlayer') === playerId && this._isAwaitingEndTurn()) {
+        const end = $('<button id="end-turn-button" class="action-button primary-button" type="button"></button>')
+          .text('End Turn')
+          .click(() => this._endTurn());
+        $('#dice-box').append(end);
+        return;
+      }
       if (this.pending) {
         if (this.pending.readyToConfirm) {
           const confirm = $('<button id="confirm-move-button" class="action-button primary-button" type="button"></button>')
@@ -520,7 +840,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
           .click(() => this._cancelPending());
         $('#dice-box').append(cancel);
       } else if (this.turnOptions && this.turnOptions.advanceAll) {
-        const advance = $('<button id="advance-all-button" class="action-button" type="button"></button>')
+        const advance = $('<button id="advance-all-button" class="action-button primary-button" type="button"></button>')
           .text('Advance All')
           .click(() => this._onAdvanceAll());
         $('#dice-box').append(advance);
@@ -532,21 +852,45 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       const isTurn = this.model.get('currentPlayer') === playerId;
       const turnIndex = this.model.get('turnIndex');
       const hasRoll = Boolean(this.roll && this.roll.turnIndex === turnIndex);
-      const visible = isTurn && !hasRoll && !this.moveInProgress && !this.pending;
+      const awaiting = this._isAwaitingEndTurn();
+      const visible = isTurn && !hasRoll && !this.moveInProgress && !this.pending &&
+        !this.cardTargeting && !awaiting && !this.playingCard;
       this.rollButton
         .toggle(visible)
         .prop('disabled', this.rolling)
         .text(this.rolling ? 'Rolling…' : 'Roll Dice');
       const status = $('#turn-status');
       if (status.length) {
-        status.text(isTurn ? 'Your turn' : `Waiting for Player ${this.model.get('currentPlayer') + 1}`);
+        const statusText = isTurn
+          ? (awaiting ? 'Your turn — finish up' : 'Your turn')
+          : `Waiting for Player ${this.model.get('currentPlayer') + 1}`;
+        status.text(statusText);
         status.toggleClass('your-turn', isTurn);
       }
     },
 
     _updateHint() {
+      if (this.cardTargeting) {
+        const card = this.cardTargeting.card;
+        const remaining = card.targets - this.cardTargeting.targets.length;
+        if (card.targets === 0 || remaining <= 0) {
+          this._setHint(`Confirm ${card.name}, or cancel.`);
+        } else {
+          this._setHint(`Choose ${remaining} piece${remaining === 1 ? '' : 's'} for ${card.name}.`);
+        }
+        return;
+      }
+      if (this._isAwaitingEndTurn()) {
+        const isTurn = this.model.get('currentPlayer') === playerId;
+        this._setHint(isTurn
+          ? (this.turnNotice || 'Play a card or end your turn.')
+          : `Waiting for Player ${this.model.get('currentPlayer') + 1} to finish their turn.`);
+        return;
+      }
       if (!this.roll) {
-        this._setHint('');
+        const isTurn = this.model.get('currentPlayer') === playerId;
+        const hasCards = this._hand().length > 0;
+        this._setHint(isTurn && hasCards ? 'Play a card before rolling, or Roll Dice.' : '');
         return;
       }
       if (!this.turnOptions) {
@@ -556,9 +900,13 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       const dice = this.roll.diceRolls;
       if (this.pending) {
         if (this.pending.readyToConfirm) {
-          this._setHint(this.pending.advanceAll
-            ? 'Confirm Advance All, or cancel to choose again.'
-            : 'Confirm your move, or cancel to change it.');
+          if (this.pending.advanceAll) {
+            this._setHint('Confirm Advance All, or cancel to choose again.');
+          } else if (this.turnOptions && this.turnOptions.partial) {
+            this._setHint('Confirm your move and claim a banana card, or cancel to change it.');
+          } else {
+            this._setHint('Confirm your move, or cancel to change it.');
+          }
           return;
         }
         const remaining = this.pending.remainingDice.join(' or ');
@@ -573,18 +921,33 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
         return;
       }
       if (this.turnOptions.options.length === 0) {
-        this._setHint(this.turnOptions.advanceAll ? 'Double 1s: use Advance All.' : 'No legal moves for this roll.');
+        if (this.turnOptions.stuck) {
+          this._setHint('No legal moves — claiming a banana card…');
+        } else {
+          this._setHint(this.turnOptions.advanceAll ? 'Double 1s: use Advance All.' : 'No legal moves for this roll.');
+        }
         return;
       }
       if (this.selectedSprite) {
         const entries = this._entriesForSelectedSource();
-        this._setHint(entries.length > 0
-          ? 'Click a highlighted space to move.'
-          : 'No legal moves from that piece with these dice — try another piece.');
+        if (entries.length > 0) {
+          this._setHint(this.turnOptions.partial
+            ? 'Click a highlighted space; you’ll earn a banana card.'
+            : 'Click a highlighted space to move.');
+        } else {
+          this._setHint(this.turnOptions.partial
+            ? 'No legal single-die moves from that piece — try another.'
+            : 'No legal moves from that piece with these dice — try another piece.');
+        }
         return;
       }
-      if (this.turnOptions.kind === 'doubleOnes') {
-        this._setHint('Double 1s: click a piece (one piece 2, two pieces 1 each, or two pieces 2 together), or use Advance All.');
+      if (this.turnOptions.partial) {
+        this._setHint(`Rolled ${dice.join(' and ')}: you can't use both dice — click one of your pieces for a single-die move (you'll earn a banana card).`);
+      } else if (this.turnOptions.kind === 'doubleOnes') {
+        const base = 'Double 1s: click a piece (one piece 2, two pieces 1 each, or two pieces 2 together)';
+        this._setHint(this.turnOptions.advanceAll
+          ? `${base}, or use Advance All.`
+          : `${base}.`);
       } else if (this.turnOptions.kind === 'double') {
         this._setHint(`Double ${dice[0]}s: click a piece to move two pieces ${dice[0] * 2} together or two pieces ${dice[0]} each.`);
       } else {
@@ -608,22 +971,64 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
         this.scene.clearMarkers();
         this.scene.clearPreviewPaths();
         this.scene.setSelection(null);
+        this.scene.clearCardTargets();
       }
+      this.cardTargeting = null;
       this.roll = null;
       this.turnOptions = null;
       this.selectedSprite = null;
       this.pending = null;
       this._updateTurnUI();
+      this._renderHand();
+      this._renderOpponentHands();
+      this._updateTurnAura();
       this._setHint('');
     },
 
     _applyRoll(roll) {
+      // The board may already have moved on (e.g. another tab or a very slow
+      // roll animation finishing after the server paused for End Turn).
+      if (this._isAwaitingEndTurn() || roll.turnIndex !== this.model.get('turnIndex')) {
+        this.rolling = false;
+        this._updateControls();
+        this._updateTurnAura();
+        this._updateHint();
+        return;
+      }
       this._clearMoveUI();
+      this.turnNotice = '';
       this.roll = roll;
       this._renderDice(roll.diceRolls);
       this._updateTurnUI();
+      this._renderHand();
+      this._renderOpponentHands();
+      this._updateTurnAura();
       this._setHint('Loading moves…');
       this._loadTurnOptions(roll);
+    },
+
+    async _claimStuckBananaCard(roll) {
+      if (this.claimingStuck || !roll || roll.turnIndex !== this.model.get('turnIndex') ||
+        this.model.get('currentPlayer') !== playerId) return;
+      this.claimingStuck = true;
+      this._setHint('No legal moves — claiming a banana card…');
+      try {
+        const response = await fetch(`/stuck/${gameId}/${playerId}`, { method: 'POST' });
+        if (!response.ok) {
+          throw new Error(`${response.status} ${await response.text()}`);
+        }
+        this.turnNotice = 'No legal moves — you earned a banana card. Play it or end your turn.';
+        this._clearMoveUI();
+        await this.collection.fetch();
+        this._updateControls();
+        this._updateHint();
+      } catch (error) {
+        this.turnOptions = null;
+        this._updateControls();
+        this._setHint('Could not claim banana card: ' + error.message);
+      } finally {
+        this.claimingStuck = false;
+      }
     },
 
     async _loadTurnOptions(roll) {
@@ -635,17 +1040,26 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
         const options = await response.json();
         if (!this.roll || this.roll.turnIndex !== roll.turnIndex) return;
         this.turnOptions = options;
-        this._updateControls();
-        this._updateHint();
         this._renderSelection();
         this._renderMarkers();
+        if (options.stuck && !options.partial && options.options.length === 0) {
+          await this._claimStuckBananaCard(roll);
+          return;
+        }
+        this._updateControls();
+        this._updateHint();
       } catch (error) {
-        this._setHint('Could not load moves: ' + error.message);
+        this.turnOptions = null;
+        this._updateControls();
+        this._setHint(this._isAwaitingEndTurn()
+          ? (this.turnNotice || 'Play a card or end your turn.')
+          : 'Could not load moves: ' + error.message);
       }
     },
 
     async _restoreRolls() {
-      if (this.restoringRolls || this.roll || this.moveInProgress || this.pending) return;
+      if (this.restoringRolls || this.roll || this.moveInProgress || this.pending ||
+        this._isAwaitingEndTurn()) return;
       this.restoringRolls = true;
       try {
         const response = await fetch(`/rolls/${gameId}`);
@@ -665,7 +1079,8 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
 
     async rollDice(event) {
       event.preventDefault();
-      if (this.rolling || this.moveInProgress || this.pending) return;
+      if (this.rolling || this.moveInProgress || this.pending ||
+        this.cardTargeting || this._isAwaitingEndTurn()) return;
       if (this.model.get('currentPlayer') !== playerId) return;
       if (this.roll && this.roll.turnIndex === this.model.get('turnIndex')) return;
       this.rolling = true;
@@ -697,13 +1112,23 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       }
     },
 
+    _isStompTarget(target, movingCount) {
+      const layers = this.model.get('layers');
+      const place = layers && layers[target.layer] && layers[target.layer][target.place];
+      if (!place) return false;
+      const occupants = place.monkeys || [];
+      if (occupants.length + movingCount <= this.maxStack) return false;
+      return occupants.some(monkey => monkey.playerId !== playerId);
+    },
+
     _animateSprites(sprites, target) {
       // Stack slots follow the whole monkey list on the destination, not just
       // this player's pieces, matching how the server appends moved monkeys.
       const localOccupants = this.sprites.filter(sprite =>
         sprite.bananaData.layer === target.layer &&
         sprite.bananaData.index === target.place).length;
-      return Promise.all(sprites.map((sprite, offset) => new Promise(resolve => {
+      const stomp = this._isStompTarget(target, sprites.length);
+      const arrivals = Promise.all(sprites.map((sprite, offset) => new Promise(resolve => {
         const tweened = this.moveMonkey(sprite, target.layer, target.place, localOccupants + offset);
         if (tweened && typeof tweened.call === 'function') {
           tweened.call(() => {
@@ -715,6 +1140,20 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
           resolve();
         }
       })));
+      if (!stomp) return arrivals;
+      // Landing on an opponent overflows the stack: hop and slam down on the
+      // pad before the server bumps the stomped monkey on the next state.
+      return arrivals.then(async () => {
+        const position = this.layout.placeInfo(target.layer, target.place).position;
+        const color = this._playerColor();
+        let impacted = false;
+        const onImpact = () => {
+          if (impacted) return;
+          impacted = true;
+          if (this.scene) this.scene.playStompEffect(position, color);
+        };
+        await Promise.all(sprites.map(sprite => sprite.playStomp({ onImpact })));
+      });
     },
 
     async _submitMoves(moves) {
@@ -730,10 +1169,12 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
         }
         this._clearMoveUI();
         this.collection.fetch();
+        return true;
       } catch (error) {
         alert('could not move: ' + error);
         this._clearMoveUI();
         this._resetSpritesToModel();
+        return false;
       }
     },
 
@@ -815,12 +1256,20 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       const color = sprite.bananaData.color;
       if (layer === undefined && index === undefined) {
         const home = this.startPosition(color, sprite.bananaData.monkeyId);
+        const center = this.layout.campCenter(color);
+        const homeYaw = Math.atan2(center.x - home.x, center.z - home.z);
         sprite.bananaData.layer = undefined;
         sprite.bananaData.index = undefined;
         return tweenedSprite
-          .call(() => sprite.gotoAndPlay('walk'))
-          .to({ x: home.x, y: home.y, z: home.z }, 300)
-          .call(() => sprite.gotoAndStop('faceForward'));
+          .call(() => {
+            sprite.faceDirection(home.x - sprite.x, home.z - sprite.z);
+            sprite.gotoAndPlay('walk');
+          })
+          .to({ x: home.x, y: home.y, z: home.z }, HOME_TWEEN_MS)
+          .call(() => {
+            sprite.setYaw(homeYaw);
+            sprite.gotoAndStop('faceForward');
+          });
       }
       const currentLayer = sprite.bananaData.layer;
       const currentIndex = sprite.bananaData.index;
@@ -865,31 +1314,142 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       return tweenedSprite;
     },
 
+    _moveMonkeyDirect(sprite, layerIndex, placeIndex, stackIndex, style) {
+      const target = this._placeMonkeyPosition(layerIndex, placeIndex, stackIndex);
+      const info = this.layout.placeInfo(layerIndex, placeIndex);
+      const from = { x: sprite.x, y: sprite.y, z: sprite.z };
+      const isSwap = style === 'swap';
+      const duration = isSwap ? SWAP_TWEEN_MS : DIRECT_SLIDE_TWEEN_MS;
+      sprite.bananaData.layer = layerIndex;
+      sprite.bananaData.index = placeIndex;
+      sprite.bananaData.stackSize = 1;
+      this.scaleSprite(sprite);
+      const tweened = this.prepareSpriteToMove(sprite);
+      tweened.call(() => {
+        sprite.faceDirection(target.x - from.x, target.z - from.z);
+        sprite.gotoAndStop('faceForward');
+      });
+      const midX = (from.x + target.x) / 2;
+      const midZ = (from.z + target.z) / 2;
+      const clearance = terrainHeightAt(midX, midZ);
+      const points = directMotionWaypoints(
+        from, target, style, clearance, SWAP_ARC_HEIGHT);
+      if (isSwap) {
+        tweened
+          .to(points[1], duration * 0.45)
+          .to(points[2], duration * 0.55);
+      } else {
+        // Slides (Updraft / Banana Peel) travel straight up or down the cone
+        // instead of following the spiral trail around the mountain.
+        tweened.to(points[1], duration);
+      }
+      tweened.call(() => {
+        sprite.setYaw(info.yaw);
+        sprite.gotoAndStop('faceForward');
+      });
+      return tweened;
+    },
+
     _moveMonkeyToProperPlace(sprite, board, i, j) {
       const monkeyIndex = board.get('layers')[i][j].monkeys.findIndex(
         monkey => monkey.monkeyId === sprite.bananaData.monkeyId);
-      sprite.setYaw(this.layout.placeInfo(i, j).yaw);
-      this.moveMonkeyTo(sprite, i, j, monkeyIndex)
-        .call(() => { sprite.gotoAndStop('faceForward'); });
+      const target = this._placeMonkeyPosition(i, j, monkeyIndex);
+      const info = this.layout.placeInfo(i, j);
+      const from = { x: sprite.x, y: sprite.y, z: sprite.z };
+      const peak = {
+        x: (from.x + target.x) / 2,
+        y: Math.max(from.y, target.y) + KNOCK_ARC_HEIGHT,
+        z: (from.z + target.z) / 2
+      };
+      const tweened = this.prepareSpriteToMove(sprite);
+      sprite.bananaData.index = j;
+      sprite.bananaData.layer = i;
       sprite.bananaData.stackSize = 1;
       this.scaleSprite(sprite);
+      // A stomped monkey tumbles off its pad in a high arc and lands on the
+      // lower place with a squash.
+      tweened
+        .call(() => {
+          sprite.faceDirection(target.x - sprite.x, target.z - sprite.z);
+          sprite.playKnock(KNOCK_TWEEN_MS);
+        })
+        .to(peak, KNOCK_TWEEN_MS * 0.45)
+        .to({ x: target.x, y: target.y, z: target.z }, KNOCK_TWEEN_MS * 0.55)
+        .call(() => {
+          sprite.setYaw(info.yaw);
+          sprite.gotoAndStop('faceForward');
+        });
+      return tweened;
+    },
+
+    _knockMonkeyToCamp(sprite) {
+      const color = sprite.bananaData.color;
+      const home = this.startPosition(color, sprite.bananaData.monkeyId);
+      const center = this.layout.campCenter(color);
+      const homeYaw = Math.atan2(center.x - home.x, center.z - home.z);
+      const from = { x: sprite.x, y: sprite.y, z: sprite.z };
+      const peak = {
+        x: (from.x + home.x) / 2,
+        y: Math.max(from.y, home.y) + KNOCK_ARC_HEIGHT + 0.4,
+        z: (from.z + home.z) / 2
+      };
+      const duration = KNOCK_TWEEN_MS * 1.2;
+      sprite.bananaData.layer = undefined;
+      sprite.bananaData.index = undefined;
+      sprite.bananaData.stackSize = 1;
+      this.scaleSprite(sprite);
+      const tweened = this.prepareSpriteToMove(sprite);
+      tweened
+        .call(() => {
+          sprite.faceDirection(home.x - sprite.x, home.z - sprite.z);
+          sprite.playKnock(duration);
+        })
+        .to(peak, duration * 0.45)
+        .to({ x: home.x, y: home.y, z: home.z }, duration * 0.55)
+        .call(() => {
+          sprite.setYaw(homeYaw);
+          sprite.gotoAndStop('faceForward');
+        });
+      return tweened;
+    },
+
+    _forwardReachable(fromLayer, fromIndex, toLayer, toIndex, layers) {
+      if (fromLayer === undefined || fromIndex === undefined) return true;
+      let layer = fromLayer;
+      let index = fromIndex;
+      for (let steps = 0; steps < 300; steps++) {
+        if (layer === toLayer && index === toIndex) return true;
+        if (layer >= layers.length - 1) return false;
+        if (index + 1 < layers[layer].length) {
+          index += 1;
+        } else {
+          layer += 1;
+          index = 0;
+        }
+      }
+      return false;
     },
 
     _applyBoardState(newBoard) {
+      if (this.cardTargeting) {
+        this.cardTargeting = null;
+        if (this.scene) this.scene.clearCardTargets();
+      }
       for (const sprite of this.sprites) {
         sprite.gotoAndStop('faceForward');
       }
       const previousTurnIndex = this.model ? this.model.get('turnIndex') : undefined;
       const layers = newBoard.get('layers');
       const monkeyStarts = newBoard.get('monkeyStarts');
+      const motionByMonkey = new Map(
+        (newBoard.get('pieceMotions') || []).map(motion =>
+          [`${motion.playerId}:${motion.monkeyId}`, motion]));
       for (const sprite of this.sprites) {
         const { color, monkeyId } = sprite.bananaData;
         const inCamp = monkeyStarts[color].some(monkey => monkey.monkeyId === monkeyId);
         if (inCamp) {
           if (sprite.bananaData.layer !== undefined || sprite.bananaData.index !== undefined) {
-            this.moveMonkeyTo(sprite, undefined, undefined, undefined);
-            sprite.bananaData.stackSize = 1;
-            this.scaleSprite(sprite);
+            this._knockMonkeyToCamp(sprite);
           }
           continue;
         }
@@ -910,15 +1470,21 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
         }
         if (targetStackIndex === -1) {
           if (sprite.bananaData.layer !== undefined || sprite.bananaData.index !== undefined) {
-            this.moveMonkeyTo(sprite, undefined, undefined, undefined);
+            this._knockMonkeyToCamp(sprite);
           }
           continue;
         }
         const samePlace = sprite.bananaData.layer === targetLayer &&
           sprite.bananaData.index === targetPlace;
+        const motion = motionByMonkey.get(`${color}:${monkeyId}`);
+        const canWalk = this._forwardReachable(
+          sprite.bananaData.layer, sprite.bananaData.index, targetLayer, targetPlace, layers);
         if (samePlace) {
           this._settleSprite(sprite, newBoard, targetLayer, targetPlace, targetStackIndex);
-        } else if (sprite.bananaData.layer > targetLayer) {
+        } else if (motion) {
+          this._moveMonkeyDirect(
+            sprite, targetLayer, targetPlace, targetStackIndex, motion.style);
+        } else if (!canWalk) {
           this._moveMonkeyToProperPlace(sprite, newBoard, targetLayer, targetPlace);
         } else {
           const tweened = this.moveMonkey(sprite, targetLayer, targetPlace, targetStackIndex);
@@ -933,19 +1499,35 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       this.model = newBoard;
       const turnIndex = newBoard.get('turnIndex');
       const turnChanged = previousTurnIndex !== undefined && previousTurnIndex !== turnIndex;
+      const awaiting = this._isAwaitingEndTurn();
+      if (turnChanged) {
+        this.turnNotice = '';
+        this.claimingStuck = false;
+      }
+      if (!awaiting) this.turnNotice = '';
       if (turnChanged || (this.roll && this.roll.turnIndex !== turnIndex)) {
         this._clearMoveUI();
       }
-      if (newBoard.get('currentPlayer') === playerId &&
+      if (newBoard.get('currentPlayer') === playerId && !awaiting &&
         (!this.roll || this.roll.turnIndex !== turnIndex)) {
         this._restoreRolls();
       }
-      this._updateTurnUI();
+      if (this.roll && this.roll.turnIndex === turnIndex &&
+        newBoard.get('currentPlayer') === playerId && !awaiting) {
+        // A card played after rolling may have moved pieces; recompute legal
+        // destinations for the still-valid roll.
+        this.turnOptions = null;
+        this._loadTurnOptions(this.roll);
+      }
+      this._updateControls();
       this._renderSelection();
       this._renderMarkers();
+      this._updateTurnAura();
+      this._updateHint();
     },
 
     _settleSprite(sprite, board, layerIndex, placeIndex, stackIndex) {
+      if (sprite.cancelAction) sprite.cancelAction();
       sprite.bananaData.layer = layerIndex;
       sprite.bananaData.index = placeIndex;
       sprite.bananaData.stackSize = 1;
@@ -961,6 +1543,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     _resetSpritesToModel() {
       const layers = this.model.get('layers');
       for (const sprite of this.sprites) {
+        if (sprite.cancelAction) sprite.cancelAction();
         const { color, monkeyId } = sprite.bananaData;
         let placed = false;
         for (let i = 0; i < layers.length && !placed; i++) {

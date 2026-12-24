@@ -1,6 +1,8 @@
 import {
   SPIRAL_END,
   SPIRAL_TURNS,
+  bananaCardSpaces,
+  bananaSpaceKey,
   entranceIndex,
   placeParameter
 } from './board-geometry.js';
@@ -30,6 +32,12 @@ export const GROUND_TOP_Y = 0;
 /** Height of the trail ribbon above the cone surface. */
 export const TRAIL_LIFT = 0.14;
 export const TRAIL_WIDTH = 0.5;
+/**
+ * World length covered by one vertical repeat of the tiled trail texture.
+ * `buildTrailGeometryData` maps ribbon UV v to arc length in these units so
+ * dirt detail stays evenly scaled from the wide base to the narrow summit.
+ */
+export const TRAIL_TEXTURE_TILE_LENGTH = 6.4;
 /** Height of the place pads above the trail ribbon. */
 export const STATION_TOP_OFFSET = 0.035;
 export const STACK_RADIUS = 0.36;
@@ -107,15 +115,35 @@ function surfacePointAtT(t) {
   };
 }
 
+const TRAIL_EDGE_WIDTH_BASE = 1.08;
+
+/**
+ * Smooth, deterministic widening and narrowing of the trail's shoulders. The
+ * centreline never moves (places and pieces are computed from it); only the
+ * two edges wander so the dirt path reads as an uneven trodden track rather
+ * than a straight ribbon.
+ */
+function trailEdgeWobble(t) {
+  const wave = (frequency, phase) => Math.sin(t * TAU * frequency + phase);
+  return {
+    left: TRAIL_EDGE_WIDTH_BASE +
+      0.065 * wave(4.3, 0.7) + 0.04 * wave(7.1, 2.1) + 0.018 * wave(9.7, 1.3),
+    right: TRAIL_EDGE_WIDTH_BASE +
+      0.065 * wave(3.7, 2.9) + 0.04 * wave(7.9, 0.4) + 0.018 * wave(9.1, 4.2)
+  };
+}
+
 /** Left and right edge points of the trail ribbon at parameter t. */
 function trailEdgesAtT(t, width = TRAIL_WIDTH) {
   const surface = surfacePointAtT(t);
   const frame = frameAtT(t);
-  const halfWidth = width / 2;
-  const leftX = surface.x - frame.right.x * halfWidth;
-  const leftZ = surface.z - frame.right.z * halfWidth;
-  const rightX = surface.x + frame.right.x * halfWidth;
-  const rightZ = surface.z + frame.right.z * halfWidth;
+  const wobble = trailEdgeWobble(t);
+  const leftHalfWidth = (width / 2) * wobble.left;
+  const rightHalfWidth = (width / 2) * wobble.right;
+  const leftX = surface.x - frame.right.x * leftHalfWidth;
+  const leftZ = surface.z - frame.right.z * leftHalfWidth;
+  const rightX = surface.x + frame.right.x * rightHalfWidth;
+  const rightZ = surface.z + frame.right.z * rightHalfWidth;
   return {
     left: { x: leftX, y: coneHeightAtRadius(Math.hypot(leftX, leftZ)) + TRAIL_LIFT, z: leftZ },
     right: { x: rightX, y: coneHeightAtRadius(Math.hypot(rightX, rightZ)) + TRAIL_LIFT, z: rightZ }
@@ -127,14 +155,30 @@ function trailEdgesAtT(t, width = TRAIL_WIDTH) {
  * ribbon edges so it follows the mesh even where the ribbon spans a rim
  * (the outer base and the summit cap).
  */
-function trailPointAtT(t) {
+function trailPointAtT(t, width = TRAIL_WIDTH) {
   const surface = surfacePointAtT(t);
-  const edges = trailEdgesAtT(t);
+  const edges = trailEdgesAtT(t, width);
   return {
     x: surface.x,
     y: (edges.left.y + edges.right.y) / 2,
     z: surface.z
   };
+}
+
+/** Cumulative world-space length of the trail centreline at each sample. */
+function trailArcLengths(samples, width = TRAIL_WIDTH) {
+  const arc = new Float64Array(samples + 1);
+  let previous = trailPointAtT(0, width);
+  for (let i = 1; i <= samples; i++) {
+    const current = trailPointAtT((i / samples) * SPIRAL_END, width);
+    arc[i] = arc[i - 1] + Math.hypot(
+      current.x - previous.x,
+      current.y - previous.y,
+      current.z - previous.z
+    );
+    previous = current;
+  }
+  return arc;
 }
 
 /** Upward unit normal of the trail ribbon surface at parameter t. */
@@ -213,6 +257,12 @@ function frameAtT(t) {
 export function createMountainLayout({ layers, playerCount }) {
   const placeCount = layers[0].length;
   const side = placeCount / playerCount;
+  const bananaSpaceList = bananaCardSpaces(layers, playerCount);
+  const bananaSpaceSet = new Set(bananaSpaceList.map(p => bananaSpaceKey(p.layer, p.index)));
+
+  function isBananaCardSpace(layer, index) {
+    return bananaSpaceSet.has(bananaSpaceKey(layer, index));
+  }
 
   function placeT(layer, index) {
     return layer >= SPIRAL_TURNS ? SPIRAL_END : placeParameter(layer, index, layers);
@@ -300,6 +350,8 @@ export function createMountainLayout({ layers, playerCount }) {
     layers,
     playerCount,
     side,
+    bananaSpaces: bananaSpaceList,
+    isBananaCardSpace,
     radiusAt: radiusAtT,
     angleAt: angleAtT,
     surfacePointAt: surfacePointAtT,
@@ -385,6 +437,7 @@ export function buildTrailGeometryData({
   const normals = new Float32Array(vertexCount * 3);
   const uvs = new Float32Array(vertexCount * 2);
   const indices = new Uint32Array(samples * 6);
+  const arcLengths = trailArcLengths(samples, width);
 
   for (let i = 0; i <= samples; i++) {
     const t = (i / samples) * SPIRAL_END;
@@ -410,10 +463,13 @@ export function buildTrailGeometryData({
     normals[rightVertex * 3 + 1] = normalRight.y;
     normals[rightVertex * 3 + 2] = normalRight.z;
 
+    // UV v follows world arc length in tile-length units; the trail texture
+    // repeats vertically so dirt detail keeps its scale up the whole climb.
+    const v = arcLengths[i] / TRAIL_TEXTURE_TILE_LENGTH;
     uvs[leftVertex * 2] = 0;
-    uvs[leftVertex * 2 + 1] = t / SPIRAL_END;
+    uvs[leftVertex * 2 + 1] = v;
     uvs[rightVertex * 2] = 1;
-    uvs[rightVertex * 2 + 1] = t / SPIRAL_END;
+    uvs[rightVertex * 2 + 1] = v;
   }
 
   let offset = 0;
@@ -428,6 +484,220 @@ export function buildTrailGeometryData({
     indices[offset++] = r0;
     indices[offset++] = r1;
     indices[offset++] = l1;
+  }
+
+  return { positions, normals, uvs, indices, vertexCount };
+}
+
+/**
+ * Earth banks along both trail shoulders. Each wall hangs from a ribbon edge
+ * down into the terrain so the dirt path reads as a raised trodden bed cut
+ * into the mountain instead of a floating strip.
+ */
+export function buildTrailSkirtGeometryData({
+  samples = 480,
+  width = TRAIL_WIDTH,
+  sink = 0.015
+} = {}) {
+  const vertexCount = (samples + 1) * 4;
+  const positions = new Float32Array(vertexCount * 3);
+  const normals = new Float32Array(vertexCount * 3);
+  const uvs = new Float32Array(vertexCount * 2);
+  const indices = new Uint32Array(samples * 12);
+  const arcLengths = trailArcLengths(samples, width);
+
+  // Slightly lifted normals keep the banks catching warm sunlight instead of
+  // rendering as dark vertical slits.
+  const tilt = 0.45 / Math.hypot(1, 0.45);
+  const flat = 1 / Math.hypot(1, 0.45);
+
+  for (let i = 0; i <= samples; i++) {
+    const t = (i / samples) * SPIRAL_END;
+    const edges = trailEdgesAtT(t, width);
+    const frame = frameAtT(t);
+    const v = arcLengths[i] / TRAIL_TEXTURE_TILE_LENGTH;
+    const base = i * 4;
+    const leftNx = -frame.right.x * flat;
+    const leftNz = -frame.right.z * flat;
+    const rightNx = frame.right.x * flat;
+    const rightNz = frame.right.z * flat;
+
+    positions[base * 3] = edges.left.x;
+    positions[base * 3 + 1] = edges.left.y;
+    positions[base * 3 + 2] = edges.left.z;
+    positions[(base + 1) * 3] = edges.left.x;
+    positions[(base + 1) * 3 + 1] = terrainHeightAt(edges.left.x, edges.left.z) - sink;
+    positions[(base + 1) * 3 + 2] = edges.left.z;
+    normals[base * 3] = leftNx;
+    normals[base * 3 + 1] = tilt;
+    normals[base * 3 + 2] = leftNz;
+    normals[(base + 1) * 3] = leftNx;
+    normals[(base + 1) * 3 + 1] = tilt;
+    normals[(base + 1) * 3 + 2] = leftNz;
+    // The banks sample the dark outer band of the trail texture so they carry
+    // the same earthy rim as the path's edge.
+    uvs[base * 2] = 0.015;
+    uvs[base * 2 + 1] = v;
+    uvs[(base + 1) * 2] = 0.14;
+    uvs[(base + 1) * 2 + 1] = v;
+
+    positions[(base + 2) * 3] = edges.right.x;
+    positions[(base + 2) * 3 + 1] = edges.right.y;
+    positions[(base + 2) * 3 + 2] = edges.right.z;
+    positions[(base + 3) * 3] = edges.right.x;
+    positions[(base + 3) * 3 + 1] = terrainHeightAt(edges.right.x, edges.right.z) - sink;
+    positions[(base + 3) * 3 + 2] = edges.right.z;
+    normals[(base + 2) * 3] = rightNx;
+    normals[(base + 2) * 3 + 1] = tilt;
+    normals[(base + 2) * 3 + 2] = rightNz;
+    normals[(base + 3) * 3] = rightNx;
+    normals[(base + 3) * 3 + 1] = tilt;
+    normals[(base + 3) * 3 + 2] = rightNz;
+    uvs[(base + 2) * 2] = 0.985;
+    uvs[(base + 2) * 2 + 1] = v;
+    uvs[(base + 3) * 2] = 0.86;
+    uvs[(base + 3) * 2 + 1] = v;
+  }
+
+  let offset = 0;
+  for (let i = 0; i < samples; i++) {
+    const lT0 = i * 4;
+    const lB0 = lT0 + 1;
+    const rT0 = lT0 + 2;
+    const rB0 = lT0 + 3;
+    const lT1 = lT0 + 4;
+    const lB1 = lT0 + 5;
+    const rT1 = lT0 + 6;
+    const rB1 = lT0 + 7;
+    indices[offset++] = lT0;
+    indices[offset++] = lT1;
+    indices[offset++] = lB0;
+    indices[offset++] = lB1;
+    indices[offset++] = lB0;
+    indices[offset++] = lT1;
+    indices[offset++] = rT0;
+    indices[offset++] = rB0;
+    indices[offset++] = rT1;
+    indices[offset++] = rB1;
+    indices[offset++] = rT1;
+    indices[offset++] = rB0;
+  }
+
+  return { positions, normals, uvs, indices, vertexCount };
+}
+
+function seededRandom(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+/**
+ * Scattered low-poly pebbles and clods resting on the dirt ribbon, mostly
+ * near the shoulders. Returned as one merged geometry so the whole scatter
+ * costs a single draw call. Each pebble is a squashed, jittered octahedron
+ * with flat face normals.
+ */
+export function buildTrailPebbleGeometryData({
+  count = 120,
+  seed = 907,
+  minRadius = 0.016,
+  maxRadius = 0.05,
+  embed = 0.35
+} = {}) {
+  const random = seededRandom(seed);
+  const vertexCount = count * 24;
+  const positions = new Float32Array(vertexCount * 3);
+  const normals = new Float32Array(vertexCount * 3);
+  const uvs = new Float32Array(vertexCount * 2);
+  const indices = new Uint32Array(count * 24);
+  const faceUvs = [[0, 0], [1, 0], [0.5, 1]];
+
+  let vertex = 0;
+  let index = 0;
+  for (let p = 0; p < count; p++) {
+    const t = 0.004 + (SPIRAL_END - 0.008) * random();
+    const edges = trailEdgesAtT(t);
+    const center = trailPointAtT(t);
+    const edge = random() < 0.5 ? edges.left : edges.right;
+    // Most stones gather along the shoulders; a few sit mid-path.
+    const spread = random() < 0.78
+      ? 0.55 + 0.42 * random()
+      : 0.12 + 0.43 * random();
+    const x = center.x + (edge.x - center.x) * spread;
+    const z = center.z + (edge.z - center.z) * spread;
+    const surfaceY = center.y + (edge.y - center.y) * spread;
+
+    const radius = minRadius + (maxRadius - minRadius) * Math.pow(random(), 1.7);
+    const rx = radius * (0.85 + 0.3 * random());
+    const rz = radius * (0.85 + 0.3 * random());
+    const ry = radius * (0.5 + 0.28 * random());
+    const yaw = random() * TAU;
+    const cosYaw = Math.cos(yaw);
+    const sinYaw = Math.sin(yaw);
+    const centerY = surfaceY + ry * embed;
+
+    const ring = [];
+    for (let i = 0; i < 4; i++) {
+      const angle = (i / 4) * TAU + (random() - 0.5) * 0.55;
+      const reach = 0.82 + 0.36 * random();
+      ring.push({
+        x: Math.cos(angle) * reach,
+        y: (random() - 0.5) * 0.22,
+        z: Math.sin(angle) * reach
+      });
+    }
+    const top = { x: (random() - 0.5) * 0.45, y: 1, z: (random() - 0.5) * 0.45 };
+    const bottom = { x: (random() - 0.5) * 0.45, y: -0.7, z: (random() - 0.5) * 0.45 };
+    const faces = [];
+    for (let i = 0; i < 4; i++) {
+      faces.push([top, ring[(i + 1) % 4], ring[i]]);
+      faces.push([bottom, ring[i], ring[(i + 1) % 4]]);
+    }
+    const place = point => {
+      const sx = point.x * rx;
+      const sy = point.y * ry;
+      const sz = point.z * rz;
+      return {
+        x: x + sx * cosYaw - sz * sinYaw,
+        y: centerY + sy,
+        z: z + sx * sinYaw + sz * cosYaw
+      };
+    };
+    for (const face of faces) {
+      const a = place(face[0]);
+      const b = place(face[1]);
+      const c = place(face[2]);
+      const abx = b.x - a.x;
+      const aby = b.y - a.y;
+      const abz = b.z - a.z;
+      const acx = c.x - a.x;
+      const acy = c.y - a.y;
+      const acz = c.z - a.z;
+      let nx = aby * acz - abz * acy;
+      let ny = abz * acx - abx * acz;
+      let nz = abx * acy - aby * acx;
+      const length = Math.hypot(nx, ny, nz) || 1;
+      nx /= length;
+      ny /= length;
+      nz /= length;
+      [a, b, c].forEach((point, corner) => {
+        positions[vertex * 3] = point.x;
+        positions[vertex * 3 + 1] = point.y;
+        positions[vertex * 3 + 2] = point.z;
+        normals[vertex * 3] = nx;
+        normals[vertex * 3 + 1] = ny;
+        normals[vertex * 3 + 2] = nz;
+        uvs[vertex * 2] = faceUvs[corner][0];
+        uvs[vertex * 2 + 1] = faceUvs[corner][1];
+        vertex++;
+      });
+      indices[index++] = vertex - 3;
+      indices[index++] = vertex - 2;
+      indices[index++] = vertex - 1;
+    }
   }
 
   return { positions, normals, uvs, indices, vertexCount };

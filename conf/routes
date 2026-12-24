@@ -10,6 +10,9 @@ POST    /boards/:id/join            controllers.Banandamonium.joinBoard(id: Stri
 POST    /users                      controllers.Banandamonium.createUser
 POST    /users/login                controllers.Banandamonium.authenticate
 POST    /move/:id/:playerId         controllers.Banandamonium.move(id: String, playerId: Int)
+POST    /stuck/:id/:playerId        controllers.Banandamonium.claimStuck(id: String, playerId: Int)
+POST    /card/:id/:playerId         controllers.Banandamonium.playCard(id: String, playerId: Int)
+POST    /endTurn/:id/:playerId      controllers.Banandamonium.endTurn(id: String, playerId: Int)
 GET     /newBoard/:id               controllers.Banandamonium.createBoard(id: String, playerCount: Int ?= 4, diceCount: Int ?= 2, maxStack: Int ?= 2)
 GET     /boards/:id/:turnIndex      controllers.Banandamonium.getBoard(id: String, turnIndex: Int)
 GET     /boards/:id                 controllers.Banandamonium.getBoards(id: String)

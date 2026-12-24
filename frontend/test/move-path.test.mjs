@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildMoveWaypoints } from '../src/board-geometry.js';
+import { buildMoveWaypoints, directMotionWaypoints } from '../src/board-geometry.js';
 
 function centerPoints(count = 15) {
   return Array.from({ length: count }, (_, i) => ({
@@ -46,4 +46,25 @@ test('final stack-slot offset ramps in smoothly over the last waypoints', () => 
     }
   }
   assert.ok(Math.abs(offsets[offsets.length - 1] - totalOffset) < 1e-9);
+});
+
+test('slide transitions go straight between their spaces', () => {
+  const from = { x: 3, y: 1.2, z: 4 };
+  const target = { x: 1.5, y: 2.4, z: 2 };
+  const points = directMotionWaypoints(from, target, 'slideUp', 5);
+  assert.equal(points.length, 2);
+  assert.deepEqual(points[0], from);
+  assert.deepEqual(points[1], target);
+});
+
+test('swap transitions arc directly over the terrain clearance', () => {
+  const from = { x: 3, y: 1.2, z: 4 };
+  const target = { x: -3, y: 1.5, z: -2 };
+  const points = directMotionWaypoints(from, target, 'swap', 5, 0.75);
+  assert.equal(points.length, 3);
+  assert.deepEqual(points[0], from);
+  assert.deepEqual(points[2], target);
+  assert.equal(points[1].x, 0);
+  assert.equal(points[1].z, 1);
+  assert.ok(points[1].y >= 5.75 - 1e-9);
 });

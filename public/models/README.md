@@ -6,7 +6,7 @@ Primary rigged monkey character, loaded by `frontend/src/rigged-monkey-model.js`
 
 - Derived from "Squirrel monkey" by **Poly by Google** (CC-BY 3.0,
   https://creativecommons.org/licenses/by/3.0/),
-  https://poly.pizza/m/8J_6QDW6au1 (source file: `Squirrel monkey by Poly by Google - 8J_6QDW6au1.glb`).
+  https://poly.pizza/m/8J_6QDW6au1.
 - Modifications: 23-bone quadruped armature, smooth vertex weights, `Idle`
   and `Walk` actions authored in Blender, plus per-player texture tinting and
   playback in `frontend/src/rigged-monkey-model.js`.

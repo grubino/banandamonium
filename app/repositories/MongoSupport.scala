@@ -2,7 +2,7 @@ package repositories
 
 import com.mongodb.ConnectionString
 import javax.inject.{Inject, Singleton}
-import model.{BananaCard, BananaCards, Board, DiceRolls, Monkey, Move, Place, Player, Turn}
+import model.{BananaCard, BananaCardPlay, BananaCards, Board, DiceRolls, Monkey, Move, PieceMotion, Place, Player, Turn}
 import org.bson.codecs.configuration.CodecRegistries.{fromProviders, fromRegistries}
 import org.mongodb.scala._
 import org.mongodb.scala.bson.codecs.Macros.createCodecProvider
@@ -27,8 +27,10 @@ class MongoSupport @Inject() (configuration: Configuration, lifecycle: Applicati
       createCodecProvider[Board](),
       createCodecProvider[Place](),
       createCodecProvider[Monkey](),
+      createCodecProvider[PieceMotion](),
       createCodecProvider[BananaCards](),
       createCodecProvider[BananaCard](),
+      createCodecProvider[BananaCardPlay](),
       createCodecProvider[Move](),
       createCodecProvider[Turn](),
       createCodecProvider[DiceRolls]()

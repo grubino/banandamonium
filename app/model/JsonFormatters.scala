@@ -7,23 +7,30 @@ import play.api.libs.json.{Format, JsResult, JsValue, Json}
  */
 object JsonFormatters {
   implicit val moveFormat: Format[Move] = Json.format[Move]
-  implicit val bananaCardFormat: Format[BananaCard] = Json.format[BananaCard]
+  implicit val bananaCardFormat: Format[BananaCard] =
+    Json.using[Json.WithDefaultValues].format[BananaCard]
   implicit val bananaCardsFormat: Format[BananaCards] = Json.format[BananaCards]
+  implicit val bananaCardPlayFormat: Format[BananaCardPlay] = Json.format[BananaCardPlay]
   implicit val monkeyFormat: Format[Monkey] = Json.format[Monkey]
+  implicit val pieceMotionFormat: Format[PieceMotion] = Json.format[PieceMotion]
   implicit val placeFormat: Format[Place] = Json.format[Place]
-  implicit val boardFormat: Format[Board] = Json.format[Board]
+  // WithDefaultValues keeps boards stored before the card-state fields were
+  // added readable: missing booleans/lists fall back to their case-class
+  // defaults instead of failing JSON validation.
+  implicit val boardFormat: Format[Board] = Json.using[Json.WithDefaultValues].format[Board]
   implicit val diceRollsFormat: Format[DiceRolls] = Json.format[DiceRolls]
   implicit val placeRefFormat: Format[PlaceRef] = Json.format[PlaceRef]
   implicit val moveStepFormat: Format[MoveStep] = Json.format[MoveStep]
   implicit val moveOptionFormat: Format[MoveOption] = Json.format[MoveOption]
-  implicit val turnOptionsFormat: Format[TurnOptions] = Json.format[TurnOptions]
+  implicit val turnOptionsFormat: Format[TurnOptions] =
+    Json.using[Json.WithDefaultValues].format[TurnOptions]
   // Hand-written so `turnIndex` stays optional in the JSON the client sends.
   implicit val turnFormat: Format[Turn] = new Format[Turn] {
     override def reads(json: JsValue): JsResult[Turn] = for {
       gameId <- (json \ "gameId").validate[String]
       playerIndex <- (json \ "playerIndex").validate[Int]
       moves <- (json \ "moves").validate[List[Move]]
-      bananaCards <- (json \ "bananaCards").validate[List[BananaCard]]
+      bananaCards <- (json \ "bananaCards").validate[List[BananaCardPlay]]
       turnIndex <- (json \ "turnIndex").validateOpt[Int]
     } yield Turn(gameId, playerIndex, moves, bananaCards, turnIndex)
 

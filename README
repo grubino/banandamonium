@@ -91,25 +91,110 @@ To add a second player (seat 1), create another user, log in, then:
 which returns `{"playerId":1}`; open http://localhost:9000/play/demo/1.
 
 The board is rendered as a 3D spiral mountain: a polar heightfield terrain
-(`Geometry3D` from typed arrays), a trail ribbon, place pads, player camps and
-rigged 3D character models (currently a rigged Poly by Google Squirrel monkey,
-CC-BY 3.0 — see `public/models/README.md` — loaded via `Assets`/`Model3D` with
-per-player tinted textures and `Idle`/`Walk` animation clips, with the PS1
-Japanese Macaque and Khronos Fox as rigged fallbacks; if no rigged model can
-be loaded the app falls back to procedural articulated monkeys built from
-`@pixi/3d` primitives). The camera is a constrained orbit view (drag to
-rotate, wheel to zoom).
+(`Geometry3D` from typed arrays) with procedural layer-band, trail, ground,
+pad and camp textures, a trail ribbon, place pads, player camps and rigged 3D
+character models (currently a rigged Poly by Google Squirrel monkey, CC-BY 3.0
+— see `public/models/README.md` — loaded via `Assets`/`Model3D` with per-player
+tinted textures and `Idle`/`Walk` animation clips, with the PS1 Japanese
+Macaque and Khronos Fox as rigged fallbacks; if no rigged model can be loaded
+the app falls back to procedural articulated monkeys built from `@pixi/3d`
+primitives). The scene uses warm daylight lighting: hemisphere environment
+light, a shadow-casting sun with soft PCF shadows, ACES tone mapping, distance
+fog and a procedural sky gradient. A procedurally modelled, painterly fig tree
+with a broad crown, buttress and aerial roots, and a few ripe figs grows on the
+snowy shoulder just behind the summit pad. The camera is a constrained orbit
+view (drag to rotate, wheel to zoom).
 
 Only the player whose turn it is sees the prominent **Roll Dice** button.
 Rolling shows a 3D dice tray in the top-right that tumbles and bounces the dice
-before settling on the server's result. After rolling, click one of your
-monkeys (on the mountain or in your camp); legal destination markers are
-highlighted on the trail based on the roll and the rules (sum moves, individual
-dice moves, doubles stacking, knocked-down pieces). Selecting a destination
-previews the move and requires **Confirm Move** (or **Cancel Move**) before any
-pieces move or the server is updated. Two-die moves are staged one decision at
-a time before confirmation, and double 1s also offer an **Advance All** option
-that goes through the same confirmation step.
+before settling on the server's result. After the roll lands, all of your
+monkeys on the mountain and in camp are ringed by a soft player-coloured
+glowing aura, and the actionable **Roll Dice**, **Confirm**, **Play** and
+**End Turn** buttons gently pulse (the motion is suppressed for disabled
+buttons and when the browser requests reduced motion). After rolling, click
+one of your monkeys (on the mountain or in your camp); legal destination
+markers are highlighted on the trail based on the roll and the rules (sum
+moves, individual dice moves, doubles stacking, knocked-down pieces). Selecting
+a destination previews the move and requires **Confirm Move** (or **Cancel
+Move**) before any pieces move or the server is updated. Two-die moves are
+staged one decision at a time before confirmation, and double 1s also offer an
+**Advance All** option that goes through the same confirmation step.
+
+If there is no legal play that consumes every rolled die, the turn does not
+deadlock. When a legal single-die move exists, the player is offered only those
+partial moves; after making one, they earn **1 banana card** for the unused
+dice. If no legal move exists at all, the roll is automatically claimed for
+**1 banana card**. In both cases the card enters the hand immediately and the
+turn pauses in the post-move card window so it can be played that turn or ended
+with **End Turn**. Only one card is awarded per stuck turn (even if both dice
+are unused), and partial moves are refused when a full-dice play exists so dice
+cannot be intentionally stranded. On double 1s, **Advance All** counts as
+consuming the roll if it moves at least one monkey; if it would move nothing
+and no other legal play exists, the roll is treated as stuck.
+
+## Banana cards
+
+Special **banana-card spaces** sit along the single spiral path. The first is
+one step after the furthest-ahead starting entrance (path index
+`4 * playerCount - 3` on the outer layer); after that there is one every 6 path
+spaces, stopping before the summit. In the 3D scene they have slightly larger
+golden pads. For 4 players the spaces are path indices 13, 19, 25, 31, 37, 43,
+49, and 55.
+
+Whenever a board change lands a piece on a banana-card space, that piece's
+owner earns a banana card immediately. This includes normal moves, stacks,
+monkeys stomped down into a banana space (the stomped piece's owner earns it),
+slides, and swaps. Swapping two pieces already on banana spaces earns one card
+per arriving piece, so swapping two of your own pieces between banana spaces
+earns two cards. Cards are drawn immediately when earned (reshuffling the
+discard pile when the deck runs out), so the player who receives them can use
+them on that same turn. A hand is capped at **7 cards**, and awards that would
+exceed the cap go straight to the discard pile. The 22-card starter deck has
+two copies of every card except **Switcheroo** and **Monkey See**, which appear
+once each so hand-filling swaps stay uncommon.
+
+A played card leaves your hand immediately but only joins the discard pile
+after its effect finishes. That way an effect that draws cards (such as
+Monkey See swapping two pieces between banana spaces) cannot reshuffle and
+redraw the very card being played, and excess draws are discarded immediately.
+
+On your turn you always get your normal roll and move. In addition, you may
+play cards from your hand before rolling, after rolling, or after moving:
+
+- The bottom-left hand fan shows your cards with title, rules text, and
+  banana-suit corners; hover lifts a card, and clicking selects it.
+- Cards that need targets highlight valid pieces on the board (including
+  opponent pieces for cards like Switcheroo). Select the required pieces,
+  then **Play `<card>`** or **Cancel**.
+- Playing a card is a free action: it does not consume your roll or end your
+  turn. If you hold cards after finishing your move — including a card just
+  earned by landing on a banana space — the turn pauses with an **End Turn**
+  button so you can play cards after moving or end the turn.
+- **Bunch Up** can target two of your monkeys on the same space; they move
+  together as a group and can stomp a legal opponent stack.
+- **Updraft**, **Banana Peel**, **Switcheroo**, and **Monkey See** move pieces
+  directly up or down the mountain between their spaces instead of walking
+  around the spiral path.
+- A played card goes to the discard pile. `roll again` cards give the same
+  player the next turn/roll after the current turn ends.
+- Opponents' hand sizes appear as small card-back badges in the top-left.
+
+Card effects are written in the **MonkeyTalk** DSL (`app/model/MonkeyTalk.scala`):
+
+```
+move (player:layer:place:count, distance), (...)
+slide player:layer:place:count up|down
+swap player:layer:place:1 with player:layer:place:1
+roll again
+```
+
+Statements can be chained with `;`. Symbols resolve through the current
+player (`your`), and cards bind selected targets as
+`targetPlayer/targetLayer/targetPlace` and
+`otherPlayer/otherLayer/otherPlace`. Wildcards (`*`) in `move` layer/place
+affect every matching monkey of the player. Concrete targeted moves fail as a
+whole if illegal; wildcard moves skip blocked destinations. The starter deck
+is defined in `app/model/BananaDeck.scala`.
 
 ## API overview
 
@@ -124,8 +209,11 @@ that goes through the same confirmation step.
 | GET    | /boards/:id/:turnIndex   | no   | One board state                          |
 | GET    | /roll/:id/:playerId      | no   | Roll dice for the current player         |
 | GET    | /rolls/:id               | no   | Latest dice roll (404 when none)         |
-| GET    | /moves/:id/:playerId     | no   | Legal turn options for the current rolls |
-| POST   | /move/:id/:playerId      | no   | Submit a turn `{gameId, playerIndex, moves, bananaCards}` |
+| GET    | /moves/:id/:playerId     | no   | Legal turn options for the current rolls (includes `partial` and `stuck` flags) |
+| POST   | /move/:id/:playerId      | no   | Submit dice moves `{gameId, playerIndex, moves, bananaCards}` (partial moves award a card; pauses for End Turn if the player still holds cards) |
+| POST   | /stuck/:id/:playerId     | no   | Claim the automatic banana card when no legal move exists for the current roll |
+| POST   | /card/:id/:playerId      | no   | Play a held card `{cardId, targets: [monkeyId, ...]}` without consuming the roll |
+| POST   | /endTurn/:id/:playerId   | no   | End a paused post-move turn |
 | GET    | /play/:gameId/:playerId  | no   | Game page (playerId is the seat index)   |
 | DELETE | /boards/:id              | no   | Delete all data for a game               |
 | GET    | /healthcheck             | no   | Returns SUCCESS                          |
@@ -135,7 +223,9 @@ Authentication uses the `Authorization` header, either a raw token or
 `playerTokens`, and `/boards/:id/join` appends further tokens as seats 1, 2, ...
 Roll and move are keyed by seat in the URL and intentionally unauthenticated,
 matching the original game design so the browser UI works without a login
-screen.
+screen. Board states include a transient `pieceMotions` list (`swap`,
+`slideUp`, `slideDown`) so the client can animate direct card transitions
+instead of walking pieces around the spiral.
 
 ## Tests
 
@@ -143,12 +233,17 @@ screen.
     npm test
 
 `BoardSpec` covers the game rules (including legal turn-option enumeration);
-`ApplicationSpec` exercises the controller and auth flow against in-memory
-repositories (no database required). `npm test` runs the frontend suites:
-`spiral-path.test.mjs` (2D spiral geometry and entrances), `mountain-layout.test.mjs`
-(3D trail, stations, camps and terrain/trail geometry arrays) and
-`dice-model.test.mjs` (opposite face pairs, top-face quaternions, slerp and die
-atlas geometry).
+`BananaCardSpec` covers banana-space placement, award rules (stacks, stomps,
+swaps, slides, parked pieces), the 7-card hand limit, deck/discard cycling, card
+target validation, and MonkeyTalk regressions; `ApplicationSpec` exercises the
+controller/auth/card/turn flow against in-memory repositories (no database
+required). `npm test` runs the frontend suites:
+`spiral-path.test.mjs` (2D spiral geometry and entrances), `banana-spaces.test.mjs`
+(shared banana-space path cadence), `mountain-layout.test.mjs` (3D trail,
+stations, camps, upper-layer spacing and terrain/trail geometry arrays),
+`move-path.test.mjs` (curve-following move waypoints, stack-slot blending and
+direct slide/swap transitions) and `dice-model.test.mjs` (opposite face pairs,
+top-face quaternions, slerp and die atlas geometry).
 
 ## Notes
 
@@ -162,11 +257,19 @@ atlas geometry).
   `tokens` array. Data created by the pre-modernization app is not compatible;
   start from a fresh database.
 - The board is a single linear spiral path: layers 0-4 are consecutive segments
-  of the path and layer 5 is the summit. Each player enters at their own place
+  of the path and layer 5 is the summit. The climbing layers use 4, 4, 3, 2, 1
+  spaces per player; the trail stops at a small summit ring around the snow cap
+  before sweeping inward to the summit. Each player enters at their own place
   on the outermost layer (so later entrances start closer to the summit), and
   everyone advances into the next layer at the same seam (the last place of
   each layer). Stomped monkeys keep their relative position on the next level
-  down, scaled by the layer lengths.
+  down, scaled by the layer lengths. Multi-monkey moves (a doubles stack or a
+  grouped card move such as Bunch Up from one space) are legal when the whole
+  group fits, or when the destination contains an opponent and at least one of
+  the moving monkeys could fit under the single-monkey rule (room available, or
+  a full stack where the mover plus own monkeys outnumber the opponents). This
+  general stomp rule works for any board `maxStack`; overflow is resolved by
+  the normal bump/stomp pass.
 - `public/javascripts/app.js` is a build artifact (git-ignored); run
   `npm run build` after checkout or when changing `frontend/src`.
 

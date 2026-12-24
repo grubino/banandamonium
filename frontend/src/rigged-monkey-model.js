@@ -1,6 +1,17 @@
 import { Assets, CanvasSource, Texture } from 'pixi.js';
 import { Container3D, FlatMaterial, Material3D, Model3D } from '@pixi/3d';
 import { MONKEY_BASE_SCALE } from './monkey-model.js';
+import {
+  KNOCK_DURATION_MS,
+  STOMP_DURATION_MS,
+  STOMP_IMPACT_FRACTION,
+  amplifyQuaternion,
+  knockPose,
+  quatFromX,
+  quatMultiply,
+  quatSlerp,
+  stompPose
+} from './monkey-animation.js';
 
 function parseColor(color) {
   if (typeof color === 'number') {
@@ -139,8 +150,14 @@ export class RiggedMonkeyView {
       index: undefined
     };
     this.walking = false;
+    this.walkBlend = 0;
+    this.action = null;
+    this.gaitBones = [];
     this.root = new Container3D({ label: `monkey-${color}-${monkeyId}` });
     this.root.scale.set(MONKEY_BASE_SCALE);
+    // The model hangs under a motion container so the trot bounce, lean and
+    // roll can animate the whole character without touching the root yaw.
+    this.trotRoot = new Container3D({ parent: this.root });
     const materials = assets.materialsByColor[color % assets.materialsByColor.length];
     const config = this.config;
     const offset = config.offset || {};
@@ -154,9 +171,10 @@ export class RiggedMonkeyView {
       position: { x: offset.x ?? 0, y: offset.y ?? 0, z: offset.z ?? 0 },
       castShadow: true,
       receiveShadow: true,
-      parent: this.root
+      parent: this.trotRoot
     });
     this.player = this.model.player;
+    this._setupGaitBones();
     this._setupClips();
   }
 
@@ -198,6 +216,98 @@ export class RiggedMonkeyView {
     }
   }
 
+  _setupGaitBones() {
+    const boostConfig = this.config.gaitBoost;
+    this.gaitBones = [];
+    if (!boostConfig) return;
+    const skeletons = this.model.skeletons || [];
+    for (const [label, settings] of Object.entries(boostConfig)) {
+      let found = null;
+      for (const skeleton of skeletons) {
+        try {
+          const index = skeleton.indexOf(label);
+          found = { skeleton, offset: index * 4 };
+          break;
+        } catch (error) {
+          // Not part of this skeleton; try the next one.
+        }
+      }
+      if (!found) continue;
+      const rotation = found.skeleton.localRotation;
+      const offset = found.offset;
+      this.gaitBones.push({
+        skeleton: found.skeleton,
+        offset,
+        rest: {
+          x: rotation[offset],
+          y: rotation[offset + 1],
+          z: rotation[offset + 2],
+          w: rotation[offset + 3]
+        },
+        gain: settings.gain ?? 1,
+        stompTuck: settings.stompTuck ?? 0,
+        stompSlam: settings.stompSlam ?? 0,
+        knockFlail: settings.knockFlail ?? 0
+      });
+    }
+  }
+
+  _resetGaitBones() {
+    for (const bone of this.gaitBones) {
+      const rotation = bone.skeleton.localRotation;
+      rotation[bone.offset] = bone.rest.x;
+      rotation[bone.offset + 1] = bone.rest.y;
+      rotation[bone.offset + 2] = bone.rest.z;
+      rotation[bone.offset + 3] = bone.rest.w;
+      bone.skeleton.dirty = true;
+    }
+  }
+
+  _applyBoneAnimation(actionState, pose) {
+    if (this.gaitBones.length === 0) return;
+    let touched = false;
+    for (const bone of this.gaitBones) {
+      const rotation = bone.skeleton.localRotation;
+      const offset = bone.offset;
+      const current = {
+        x: rotation[offset],
+        y: rotation[offset + 1],
+        z: rotation[offset + 2],
+        w: rotation[offset + 3]
+      };
+      let target = null;
+      if (actionState && (actionState.type === 'stomp' || actionState.type === 'knock')) {
+        const angle = actionState.type === 'stomp'
+          ? bone.stompTuck * pose.tuck + bone.stompSlam * pose.slam
+          : bone.knockFlail * pose.flail;
+        const actionTarget = quatMultiply(bone.rest, quatFromX(angle));
+        // Ease the limbs from the current clip pose into the action pose so
+        // a stomp that starts right after walking doesn't snap.
+        const ramp = Math.min(1, actionState.progress / 0.1);
+        const weight = ramp * ramp * (3 - 2 * ramp);
+        target = weight >= 1
+          ? actionTarget
+          : quatSlerp(current, actionTarget, weight);
+      } else if (this.walkBlend > 0.001 && bone.gain > 1) {
+        target = amplifyQuaternion(
+          bone.rest,
+          current,
+          1 + (bone.gain - 1) * this.walkBlend
+        );
+      }
+      if (target) {
+        rotation[offset] = target.x;
+        rotation[offset + 1] = target.y;
+        rotation[offset + 2] = target.z;
+        rotation[offset + 3] = target.w;
+        touched = true;
+      }
+    }
+    if (touched) {
+      for (const bone of this.gaitBones) bone.skeleton.dirty = true;
+    }
+  }
+
   get position() {
     return this.root.position;
   }
@@ -228,13 +338,7 @@ export class RiggedMonkeyView {
   }
 
   gotoAndPlay(name) {
-    const wantWalk = Boolean(name && /walk/i.test(name));
-    if (wantWalk === this.walking) return;
-    this.walking = wantWalk;
-    if (this.walkState && this.idleState) {
-      this.walkState.weight = wantWalk ? 1 : 0;
-      this.idleState.weight = wantWalk ? 0 : 1;
-    }
+    this.walking = Boolean(name && /walk/i.test(name));
   }
 
   gotoAndStop(name) {
@@ -243,10 +347,131 @@ export class RiggedMonkeyView {
 
   play() {}
 
-  update(dtMs) {
-    if (this.player) {
-      this.player.update({ deltaMS: Math.min(dtMs, 100) });
+  playStomp(options = {}) {
+    const { durationMs = STOMP_DURATION_MS, onImpact = null } = options;
+    return this._startAction('stomp', durationMs, onImpact);
+  }
+
+  playKnock(durationMs = KNOCK_DURATION_MS) {
+    return this._startAction('knock', durationMs);
+  }
+
+  cancelAction() {
+    if (!this.action) return;
+    const action = this.action;
+    this.action = null;
+    if (action.resolve) action.resolve();
+  }
+
+  _startAction(type, durationMs, onImpact = null) {
+    this.cancelAction();
+    return new Promise(resolve => {
+      this.action = {
+        type,
+        elapsed: 0,
+        duration: Math.max(0.1, durationMs / 1000),
+        onImpact,
+        impacted: false,
+        resolve
+      };
+    });
+  }
+
+  _stepAction(dt) {
+    const action = this.action;
+    if (!action) return null;
+    action.elapsed += dt;
+    if (action.type === 'stomp' && action.onImpact && !action.impacted &&
+      action.elapsed >= action.duration * STOMP_IMPACT_FRACTION) {
+      action.impacted = true;
+      action.onImpact();
     }
+    if (action.elapsed >= action.duration) {
+      this.action = null;
+      if (action.resolve) action.resolve();
+      return null;
+    }
+    return { type: action.type, progress: action.elapsed / action.duration };
+  }
+
+  _walkCyclePhase() {
+    const state = this.walkState;
+    if (state && state.animation && state.animation.duration > 0) {
+      return (state.time / state.animation.duration) * Math.PI * 2;
+    }
+    return 0;
+  }
+
+  _updateTrot(actionState, pose) {
+    if (!this.trotRoot) return;
+    const walk = this.walkBlend;
+    let y = 0;
+    let z = 0;
+    let rotX = 0;
+    let rotZ = 0;
+    let scaleXZ = 1;
+    let scaleY = 1;
+    if (walk > 0.001 && this.walkState) {
+      const config = this.config;
+      const bounceHeight = config.trotBounce ?? 0.045;
+      const lean = config.trotLean ?? 0.05;
+      const rock = config.trotRock ?? 0.035;
+      // Two beats per walk cycle: a light-footed trot bounce that rolls from
+      // side to side with the alternating steps of the clip.
+      const phase = this._walkCyclePhase();
+      const beat = Math.abs(Math.sin(phase));
+      y = beat * bounceHeight * walk;
+      rotX = (lean + beat * 0.014) * walk;
+      rotZ = Math.sin(phase) * rock * walk;
+    }
+    if (actionState && pose) {
+      if (actionState.type === 'stomp') {
+        y += pose.lift * (this.config.stompHeight ?? 0.3);
+        rotX = pose.tuck * 0.1 + pose.slam * 0.1;
+        rotZ = 0;
+        scaleXZ = pose.squashXZ;
+        scaleY = pose.squashY;
+      } else if (actionState.type === 'knock') {
+        const pivot = this.config.knockPivot ?? 0.4;
+        y = pivot - pivot * Math.cos(pose.flip);
+        z = -pivot * Math.sin(pose.flip);
+        rotX = pose.flip;
+        rotZ = 0;
+        scaleXZ = pose.squashXZ;
+        scaleY = pose.squashY;
+      }
+    }
+    this.trotRoot.position.set(0, y, z);
+    this.trotRoot.rotation.x = rotX;
+    this.trotRoot.rotation.y = 0;
+    this.trotRoot.rotation.z = rotZ;
+    this.trotRoot.scale.set(scaleXZ, scaleY, scaleXZ);
+  }
+
+  update(dtMs) {
+    const clampedMs = Math.min(dtMs, 100);
+    const dt = clampedMs / 1000;
+    const actionState = this._stepAction(dt);
+    let pose = null;
+    if (actionState) {
+      pose = actionState.type === 'stomp'
+        ? stompPose(actionState.progress)
+        : knockPose(actionState.progress);
+    }
+    // Cross-fade between idle and walk so gait changes ease in and out.
+    const target = this.walking ? 1 : 0;
+    this.walkBlend += (target - this.walkBlend) * Math.min(1, dt * 10);
+    if (Math.abs(target - this.walkBlend) < 0.002) this.walkBlend = target;
+    if (this.walkState && this.idleState) {
+      this.walkState.weight = this.walkBlend;
+      this.idleState.weight = 1 - this.walkBlend;
+    }
+    this._resetGaitBones();
+    if (this.player) {
+      this.player.update({ deltaMS: clampedMs });
+    }
+    this._applyBoneAnimation(actionState, pose);
+    this._updateTrot(actionState, pose);
   }
 
   destroy() {

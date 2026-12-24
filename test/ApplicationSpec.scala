@@ -122,6 +122,8 @@ class ApplicationSpec extends PlaySpecification {
       val json = contentAsJson(moves)
       (json \ "dice").as[List[Int]] mustEqual List(3, 4)
       (json \ "kind").as[String] mustEqual "normal"
+      (json \ "partial").as[Boolean] mustEqual false
+      (json \ "stuck").as[Boolean] mustEqual false
       (json \ "options").as[List[JsObject]] must haveSize(3)
       status(ctx.controller.getMoves("demo", 1)(FakeRequest(GET, "/moves/demo/1"))) mustEqual BAD_REQUEST
       status(ctx.controller.getMoves("missing", 0)(FakeRequest(GET, "/moves/missing/0"))) mustEqual NOT_FOUND
@@ -141,6 +143,225 @@ class ApplicationSpec extends PlaySpecification {
       board.currentPlayer mustEqual 1
       board.monkeyStarts.head must haveSize(6)
       ctx.boards.turns must haveSize(1)
+    }
+
+    "create a board with the starter banana deck and empty hands" in {
+      val ctx = new TestContext
+      val token = loggedInToken(ctx)
+      status(ctx.controller.createBoard("demo", 2, 2, 2)(boardRequest("/newBoard/demo", token))) mustEqual CREATED
+      val board = awaitBoard(ctx, "demo")
+      board.bananaCards.deck.map(_.id).sorted mustEqual BananaDeck.cards.map(_.id).sorted
+      board.bananaCards.active must beEmpty
+      board.bananaCards.discard must beEmpty
+      board.pendingBananaAwards must beEmpty
+      board.awaitingEndTurn must beFalse
+    }
+
+    "play a card during a turn without ending the turn or consuming the roll" in {
+      val ctx = new TestContext
+      val token = loggedInToken(ctx)
+      status(ctx.controller.createBoard("demo", 2, 2, 2)(boardRequest("/newBoard/demo", token))) mustEqual CREATED
+      val initial = awaitBoard(ctx, "demo")
+      val card = BananaCard(999, "Lucky Banana", "Roll again after this turn.", "roll again",
+        owner = Some(0))
+      val withCard = initial.copy(bananaCards = initial.bananaCards.copy(active = List(card))).withNextState
+      awaitResult(ctx.boards.insertBoard(withCard))
+      status(ctx.controller.playCard("demo", 0)(
+        FakeRequest(POST, "/card/demo/0").withBody(Json.obj("cardId" -> 999, "targets" -> Json.arr())))) mustEqual OK
+      val afterCard = awaitBoard(ctx, "demo")
+      (afterCard.currentPlayer mustEqual 0) and
+        (afterCard.turnIndex mustEqual 0) and
+        (afterCard.extraRoll must beTrue) and
+        (afterCard.bananaCards.hand(0) must beEmpty) and
+        (afterCard.bananaCards.discard.map(_.id) mustEqual List(999)) and
+        (afterCard.stateIndex must beGreaterThan(withCard.stateIndex))
+      status(ctx.controller.playCard("demo", 1)(
+        FakeRequest(POST, "/card/demo/1").withBody(Json.obj("cardId" -> 999, "targets" -> Json.arr())))) mustEqual BAD_REQUEST
+      status(ctx.controller.playCard("demo", 0)(
+        FakeRequest(POST, "/card/demo/0").withBody(Json.obj("cardId" -> 999, "targets" -> Json.arr())))) mustEqual BAD_REQUEST
+    }
+
+    "pause after moves when the player still holds cards and end the turn on request" in {
+      val ctx = new TestContext
+      val token = loggedInToken(ctx)
+      status(ctx.controller.createBoard("demo", 2, 2, 2)(boardRequest("/newBoard/demo", token))) mustEqual CREATED
+      val initial = awaitBoard(ctx, "demo")
+      val held = BananaCard(998, "Held", "Held.", "roll again", owner = Some(0))
+      val pausedStart = initial.copy(bananaCards = initial.bananaCards.copy(active = List(held))).withNextState
+      awaitResult(ctx.boards.insertBoard(pausedStart))
+      awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(1))))
+      val turn = Turn("demo", 0, List(Move(0, None, None, 1, List(1))), List(), None)
+      status(ctx.controller.move("demo", 0)(
+        FakeRequest(POST, "/move/demo/0").withBody(Json.toJson(turn)))) mustEqual OK
+      val paused = awaitBoard(ctx, "demo")
+      (paused.awaitingEndTurn must beTrue) and
+        (paused.currentPlayer mustEqual 0) and
+        (paused.turnIndex mustEqual 0) and
+        (paused.bananaCards.hand(0) must haveLength(1))
+      status(ctx.controller.roll("demo", 0)(FakeRequest(GET, "/roll/demo/0"))) mustEqual BAD_REQUEST
+      status(ctx.controller.getMoves("demo", 0)(FakeRequest(GET, "/moves/demo/0"))) mustEqual BAD_REQUEST
+      status(ctx.controller.endTurn("demo", 1)(FakeRequest(POST, "/endTurn/demo/1"))) mustEqual BAD_REQUEST
+      status(ctx.controller.endTurn("demo", 0)(FakeRequest(POST, "/endTurn/demo/0"))) mustEqual OK
+      val ended = awaitBoard(ctx, "demo")
+      (ended.awaitingEndTurn must beFalse) and
+        (ended.currentPlayer mustEqual 1) and
+        (ended.turnIndex mustEqual 1) and
+        (ended.bananaCards.hand(0) must haveLength(1))
+    }
+
+    "automatically finish a paused turn when its last card is played" in {
+      val ctx = new TestContext
+      val token = loggedInToken(ctx)
+      status(ctx.controller.createBoard("demo", 2, 2, 2)(boardRequest("/newBoard/demo", token))) mustEqual CREATED
+      val initial = awaitBoard(ctx, "demo")
+      val held = BananaCard(997, "Last Card", "Last.", "roll again", owner = Some(0))
+      awaitResult(ctx.boards.insertBoard(
+        initial.copy(bananaCards = initial.bananaCards.copy(active = List(held))).withNextState))
+      awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(1))))
+      val turn = Turn("demo", 0, List(Move(0, None, None, 1, List(1))), List(), None)
+      status(ctx.controller.move("demo", 0)(
+        FakeRequest(POST, "/move/demo/0").withBody(Json.toJson(turn)))) mustEqual OK
+      awaitBoard(ctx, "demo").awaitingEndTurn must beTrue
+      status(ctx.controller.playCard("demo", 0)(
+        FakeRequest(POST, "/card/demo/0").withBody(Json.obj("cardId" -> 997, "targets" -> Json.arr())))) mustEqual OK
+      val ended = awaitBoard(ctx, "demo")
+      (ended.awaitingEndTurn must beFalse) and
+        (ended.turnIndex mustEqual 1) and
+        (ended.currentPlayer mustEqual 0) and
+        (ended.extraRoll must beFalse) and
+        (ended.bananaCards.discard.map(_.id) mustEqual List(997))
+    }
+
+    "award a banana card through the move endpoint when a piece lands on a banana space" in {
+      val ctx = new TestContext
+      val token = loggedInToken(ctx)
+      status(ctx.controller.createBoard("demo", 2, 2, 2)(boardRequest("/newBoard/demo", token))) mustEqual CREATED
+      val initial = awaitBoard(ctx, "demo")
+      // For 2 players the first banana space is (0,5); place a piece at (0,4).
+      val layers = initial.layers.updated(0, initial.layers(0).updated(4,
+        initial.layers(0)(4).addMonkeys(List(Monkey(0, 10)))))
+      val prepared = initial.copy(
+        layers = layers,
+        monkeyStarts = initial.monkeyStarts.map(_.filterNot(_.monkeyId == 10)),
+        bananaCards = BananaCards.initial(List(
+          BananaCard(501, "Award", "Award.", "roll again"),
+          BananaCard(502, "Award 2", "Award.", "roll again")))).withNextState
+      awaitResult(ctx.boards.insertBoard(prepared))
+      awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(1))))
+      val turn = Turn("demo", 0, List(Move(0, Some(0), Some(4), 1, List(1))), List(), None)
+      status(ctx.controller.move("demo", 0)(
+        FakeRequest(POST, "/move/demo/0").withBody(Json.toJson(turn)))) mustEqual OK
+      val board = awaitBoard(ctx, "demo")
+      // The card enters the hand immediately, so the turn holds in the
+      // post-move window for the player to use it.
+      (board.layers(0)(5).monkeys.map(_.monkeyId) mustEqual List(10)) and
+        (board.bananaCards.hand(0).map(_.id) mustEqual List(501)) and
+        (board.awaitingEndTurn must beTrue) and
+        (board.currentPlayer mustEqual 0) and
+        (board.turnIndex mustEqual 0)
+      // The awarded card is playable on the very same turn.
+      status(ctx.controller.playCard("demo", 0)(
+        FakeRequest(POST, "/card/demo/0").withBody(Json.obj("cardId" -> 501, "targets" -> Json.arr())))) mustEqual OK
+      val ended = awaitBoard(ctx, "demo")
+      (ended.awaitingEndTurn must beFalse) and
+        (ended.currentPlayer mustEqual 0) and
+        (ended.turnIndex mustEqual 1) and
+        (ended.bananaCards.hand(0) must beEmpty) and
+        (ended.bananaCards.discard.map(_.id) mustEqual List(501))
+    }
+
+    "offer partial moves and award a banana card when the full roll cannot be used" in {
+      val ctx = new TestContext
+      val token = loggedInToken(ctx)
+      status(ctx.controller.createBoard("demo", 2, 2, 2)(boardRequest("/newBoard/demo", token))) mustEqual CREATED
+      val initial = awaitBoard(ctx, "demo")
+      val player0Monkey = initial.monkeyStarts(0).head
+      val blockers = initial.monkeyStarts(1).take(2)
+      // Player 0 has one monkey at (0,6), and (1,5) is blocked. On [2,5]:
+      // sum-7 is blocked, while moving by 2 to (1,0) or by 5 to (1,3) works.
+      val layers = initial.layers
+        .updated(0, initial.layers(0).updated(6,
+          initial.layers(0)(6).addMonkeys(List(player0Monkey))))
+        .updated(1, initial.layers(1).updated(5,
+          initial.layers(1)(5).addMonkeys(blockers)))
+      val prepared = initial.copy(
+        layers = layers,
+        monkeyStarts = List(Nil, initial.monkeyStarts(1).drop(2)),
+        bananaCards = BananaCards.initial(List(
+          BananaCard(501, "Partial", "Partial.", "roll again"),
+          BananaCard(502, "Partial 2", "Partial.", "roll again")))).withNextState
+      awaitResult(ctx.boards.insertBoard(prepared))
+      awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(2, 5))))
+
+      val movesResponse = ctx.controller.getMoves("demo", 0)(FakeRequest(GET, "/moves/demo/0"))
+      status(movesResponse) mustEqual OK
+      val movesJson = contentAsJson(movesResponse)
+      ((movesJson \ "partial").as[Boolean] mustEqual true) and
+        ((movesJson \ "stuck").as[Boolean] mustEqual false) and
+        ((movesJson \ "advanceAll").as[Boolean] mustEqual false) and
+        ((movesJson \ "options").as[List[JsObject]] must haveSize(2))
+      // A stuck claim is rejected while partial moves are available.
+      status(ctx.controller.claimStuck("demo", 0)(FakeRequest(POST, "/stuck/demo/0"))) mustEqual BAD_REQUEST
+
+      val turn = Turn("demo", 0, List(Move(0, Some(0), Some(6), 1, List(2))), List(), None)
+      status(ctx.controller.move("demo", 0)(
+        FakeRequest(POST, "/move/demo/0").withBody(Json.toJson(turn)))) mustEqual OK
+      val board = awaitBoard(ctx, "demo")
+      (board.layers(1)(0).monkeys.map(_.monkeyId) mustEqual List(player0Monkey.monkeyId)) and
+        (board.bananaCards.hand(0).map(_.id) mustEqual List(501)) and
+        (board.awaitingEndTurn must beTrue) and
+        (board.currentPlayer mustEqual 0) and
+        (board.turnIndex mustEqual 0)
+    }
+
+    "award a banana card through the stuck endpoint when no legal move exists" in {
+      val ctx = new TestContext
+      val token = loggedInToken(ctx)
+      status(ctx.controller.createBoard("demo", 2, 2, 2)(boardRequest("/newBoard/demo", token))) mustEqual CREATED
+      val initial = awaitBoard(ctx, "demo")
+      val player0Monkey = initial.monkeyStarts(0).head
+      val blockers = initial.monkeyStarts(1).take(6)
+      // Player 0 has one monkey at (0,6); on [3,4] the sum target (1,5) and
+      // both single-die targets (1,1) and (1,2) are blocked.
+      var layers = initial.layers
+        .updated(0, initial.layers(0).updated(6,
+          initial.layers(0)(6).addMonkeys(List(player0Monkey))))
+      for ((place, blockPair) <- List((1, blockers.slice(0, 2)), (2, blockers.slice(2, 4)), (5, blockers.slice(4, 6)))) {
+        layers = layers.updated(1, layers(1).updated(place,
+          layers(1)(place).addMonkeys(blockPair)))
+      }
+      val prepared = initial.copy(
+        layers = layers,
+        monkeyStarts = List(Nil, initial.monkeyStarts(1).drop(6)),
+        bananaCards = BananaCards.initial(List(
+          BananaCard(501, "Stuck", "Stuck.", "roll again"),
+          BananaCard(502, "Stuck 2", "Stuck.", "roll again")))).withNextState
+      awaitResult(ctx.boards.insertBoard(prepared))
+      awaitResult(ctx.boards.insertRolls(DiceRolls("demo", 0, List(3, 4))))
+
+      val movesResponse = ctx.controller.getMoves("demo", 0)(FakeRequest(GET, "/moves/demo/0"))
+      status(movesResponse) mustEqual OK
+      val movesJson = contentAsJson(movesResponse)
+      ((movesJson \ "stuck").as[Boolean] mustEqual true) and
+        ((movesJson \ "partial").as[Boolean] mustEqual false) and
+        ((movesJson \ "advanceAll").as[Boolean] mustEqual false) and
+        ((movesJson \ "options").as[List[JsObject]] must beEmpty)
+      status(ctx.controller.claimStuck("demo", 1)(FakeRequest(POST, "/stuck/demo/1"))) mustEqual BAD_REQUEST
+
+      val claimed = ctx.controller.claimStuck("demo", 0)(FakeRequest(POST, "/stuck/demo/0"))
+      status(claimed) mustEqual OK
+      val board = awaitBoard(ctx, "demo")
+      (board.bananaCards.hand(0).map(_.id) mustEqual List(501)) and
+        (board.awaitingEndTurn must beTrue) and
+        (board.currentPlayer mustEqual 0) and
+        (board.turnIndex mustEqual 0)
+      // A second claim cannot double-award the card.
+      status(ctx.controller.claimStuck("demo", 0)(FakeRequest(POST, "/stuck/demo/0"))) mustEqual BAD_REQUEST
+      val stillPaused = awaitBoard(ctx, "demo")
+      (stillPaused.bananaCards.hand(0).map(_.id) mustEqual List(501)) and
+        (stillPaused.turnIndex mustEqual 0) and
+        (status(ctx.controller.endTurn("demo", 0)(FakeRequest(POST, "/endTurn/demo/0"))) mustEqual OK) and
+        (awaitBoard(ctx, "demo").turnIndex mustEqual 1)
     }
   }
 

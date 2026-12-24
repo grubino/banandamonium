@@ -81,7 +81,7 @@ class Banandamonium @Inject() (
         currentPlayer = 0,
         turnIndex = 0,
         playerCount = playerCount,
-        bananaCards = BananaCards(List(), List(), List()))
+        bananaCards = BananaCards.initial(BananaDeck.shuffled()))
       boards.insertBoard(newBoard).map(_ => Created(Json.toJson(newBoard)))
     }
 
@@ -110,6 +110,8 @@ class Banandamonium @Inject() (
       case None => Future.successful(NotFound("board " + id + " doesn't exist"))
       case Some(board) if board.currentPlayer != playerId =>
         Future.successful(BadRequest("out of turn"))
+      case Some(board) if board.awaitingEndTurn =>
+        Future.successful(BadRequest("turn is awaiting end"))
       case Some(board) =>
         boards.currentRolls(id).flatMap {
           case Some(existing) if existing.turnIndex == board.turnIndex =>
@@ -128,8 +130,14 @@ class Banandamonium @Inject() (
       _ => Future.successful(BadRequest("invalid move object")),
       turn => {
         (boards.currentBoard(id) zip boards.currentRolls(id)).flatMap {
+          case (Some(board), Some(rolls)) if board.awaitingEndTurn =>
+            Future.successful(BadRequest("turn is awaiting end"))
+          case (Some(board), Some(rolls)) if board.currentPlayer != playerId =>
+            Future.successful(BadRequest("out of turn"))
+          case (Some(board), Some(rolls)) if rolls.turnIndex != board.turnIndex =>
+            Future.successful(BadRequest("no rolls found for this turn"))
           case (Some(board), Some(rolls)) =>
-            val newBoard = board.consumeDice(turn.moves, rolls.diceRolls)
+            val newBoard = board.consumeDiceOrPause(turn.moves, rolls.diceRolls).withNextState
             val storedTurn = turn.copy(turnIndex = Some(board.turnIndex))
             boards.insertBoard(newBoard).zip(boards.insertTurn(storedTurn)).map(_ => Ok(Json.toJson(turn)))
           case (Some(_), None) =>
@@ -143,6 +151,65 @@ class Banandamonium @Inject() (
     )
   }
 
+  def claimStuck(id: String, playerId: Int): Action[AnyContent] = Action.async { _ =>
+    (boards.currentBoard(id) zip boards.currentRolls(id)).flatMap {
+      case (None, _) =>
+        Future.successful(NotFound("board " + id + " doesn't exist"))
+      case (Some(board), _) if board.currentPlayer != playerId =>
+        Future.successful(BadRequest("out of turn"))
+      case (Some(board), _) if board.awaitingEndTurn =>
+        Future.successful(BadRequest("turn is awaiting end"))
+      case (Some(_), None) =>
+        Future.successful(BadRequest("no rolls found for this turn"))
+      case (Some(board), Some(rolls)) if rolls.turnIndex != board.turnIndex =>
+        Future.successful(BadRequest("no rolls found for this turn"))
+      case (Some(board), Some(rolls)) =>
+        try {
+          val stored = board.claimStuckRoll(rolls.diceRolls).withNextState
+          boards.insertBoard(stored).map(_ => Ok(Json.toJson(stored)))
+        } catch {
+          case e: Throwable =>
+            Future.successful(BadRequest("could not award stuck banana card: " + e.getMessage))
+        }
+    }
+  }
+
+  def playCard(id: String, playerId: Int): Action[JsValue] = Action.async(parse.json) { implicit request =>
+    request.body.validate[BananaCardPlay].fold(
+      _ => Future.successful(BadRequest("invalid card play object")),
+      play => {
+        boards.currentBoard(id).flatMap {
+          case None => Future.successful(NotFound("board " + id + " doesn't exist"))
+          case Some(board) if board.currentPlayer != playerId =>
+            Future.successful(BadRequest("out of turn"))
+          case Some(board) =>
+            try {
+              val played = board.playBananaCard(playerId, play.cardId, play.targets)
+              val finalized =
+                if (played.awaitingEndTurn && played.bananaCards.hand(playerId).isEmpty) played.finishTurn()
+                else played
+              val stored = finalized.withNextState
+              boards.insertBoard(stored).map(_ => Ok(Json.toJson(stored)))
+            } catch {
+              case e: Throwable => Future.successful(BadRequest("could not play card: " + e.getMessage))
+            }
+        }
+      })
+  }
+
+  def endTurn(id: String, playerId: Int): Action[AnyContent] = Action.async { _ =>
+    boards.currentBoard(id).flatMap {
+      case None => Future.successful(NotFound("board " + id + " doesn't exist"))
+      case Some(board) if board.currentPlayer != playerId =>
+        Future.successful(BadRequest("out of turn"))
+      case Some(board) if !board.awaitingEndTurn =>
+        Future.successful(BadRequest("turn is not awaiting end"))
+      case Some(board) =>
+        val stored = board.finishTurn().withNextState
+        boards.insertBoard(stored).map(_ => Ok(Json.toJson(stored)))
+    }
+  }
+
   def getRolls(id: String): Action[AnyContent] = Action.async { _ =>
     boards.currentRolls(id).map {
       case Some(rolls) => Ok(Json.toJson(rolls))
@@ -153,11 +220,15 @@ class Banandamonium @Inject() (
   def getMoves(id: String, playerId: Int): Action[AnyContent] = Action.async { implicit request =>
     (boards.currentBoard(id) zip boards.currentRolls(id)).flatMap {
       case (Some(board), Some(rolls)) if rolls.turnIndex == board.turnIndex =>
-        if (board.currentPlayer != playerId) {
+        if (board.awaitingEndTurn) {
+          Future.successful(BadRequest("turn is awaiting end"))
+        } else if (board.currentPlayer != playerId) {
           Future.successful(BadRequest("out of turn"))
         } else {
           Future.successful(Ok(Json.toJson(board.possibleTurnOptions(playerId, rolls.diceRolls))))
         }
+      case (Some(board), _) if board.awaitingEndTurn =>
+        Future.successful(BadRequest("turn is awaiting end"))
       case (Some(_), _) => Future.successful(BadRequest("no rolls found"))
       case (None, _) => Future.successful(NotFound("board " + id + " doesn't exist"))
     }.recover {

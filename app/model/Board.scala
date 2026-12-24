@@ -3,7 +3,7 @@ package model
 import play.api.libs.json.Json
 
 import scala.annotation.tailrec
-import scala.util.{Random, Try}
+import scala.util.Try
 
 /**
   * Created by greg.rubino on 10/2/15.
@@ -17,7 +17,22 @@ case class Board(gameId: String,
                  currentPlayer: Int,
                  turnIndex: Int,
                  playerCount: Int,
-                 bananaCards: BananaCards) {
+                 bananaCards: BananaCards,
+                 stateIndex: Int = 0,
+                 pendingBananaAwards: List[Int] = Nil,
+                 awaitingEndTurn: Boolean = false,
+                 extraRoll: Boolean = false,
+                 pieceMotions: List[PieceMotion] = Nil) {
+
+  private lazy val bananaSpaceSet: Set[(Int, Int)] =
+    LayerGenerator.bananaCardSpaces(layers)
+
+  def isBananaCardSpace(layer: Int, place: Int): Boolean =
+    bananaSpaceSet.contains((layer, place))
+
+  def bananaCardSpaces: Set[(Int, Int)] = bananaSpaceSet
+
+  def withNextState: Board = copy(stateIndex = stateIndex + 1)
 
   private def entranceIndex(playerId: Int): Int = {
     LayerGenerator.sideLength(0) * playerId
@@ -58,24 +73,22 @@ case class Board(gameId: String,
     }
   }
 
-  private def canBump(playerId: Int, monkeyCount: Int, place: Place): Boolean = {
-    if (place.monkeys.length + monkeyCount <= maxStack) {
+  /**
+    * True when a single monkey owned by `playerId` could legally land on
+    * `place`: either there is room, or the place is full with opponents and
+    * the mover would hold a strict majority after one opponent is bumped.
+    */
+  private def singleMonkeyCanFit(playerId: Int, place: Place): Boolean = {
+    val occupants = place.monkeys.length
+    if (occupants + 1 <= maxStack) {
       true
-    } else if (place.monkeys.forall(_.playerId == playerId)) {
-      false
-    } else if (place.monkeys.length + monkeyCount == maxStack + 1) {
-      val playerCounts = for (i: Int <- place.monkeys.map(m => m.playerId).toSet;
-                              n = place.monkeys.count(_.playerId == i); if i != playerId) yield n
-      playerCounts.sum < (monkeyCount + place.monkeys.count(_.playerId == playerId))
+    } else if (occupants == maxStack) {
+      val own = place.monkeys.count(_.playerId == playerId)
+      val opponents = occupants - own
+      opponents > 0 && opponents < 1 + own
     } else {
       false
     }
-  }
-
-  private def canBump(monkeys: List[Monkey], place: Place): Boolean = {
-    val playerId = monkeys.head.playerId
-    val monkeyCount = monkeys.length
-    canBump(playerId, monkeyCount, place)
   }
 
   private def findLayerOverflows(index: Int): List[(Int, Int)] = {
@@ -155,8 +168,25 @@ case class Board(gameId: String,
     isMovable(monkeys.head.playerId, monkeys.length, place)
   }
 
+  /**
+    * A move of `monkeyCount` monkeys is legal when the whole group fits, or
+    * when the target has an opponent to stomp and at least one of the moving
+    * monkeys could fit (using the single-monkey capacity/bump rule above).
+    * This generalises across maxStack values and stack sizes without tying
+    * legality to a single overflow.
+    */
   private def isMovable(playerId: Int, monkeyCount: Int, place: Place): Boolean = {
-    !(place.monkeys.length == maxStack && !canBump(playerId, monkeyCount, place))
+    if (monkeyCount <= 0) {
+      false
+    } else {
+      val occupants = place.monkeys.length
+      if (occupants + monkeyCount <= maxStack) {
+        true
+      } else {
+        val hasOpponent = place.monkeys.exists(_.playerId != playerId)
+        hasOpponent && singleMonkeyCanFit(playerId, place)
+      }
+    }
   }
 
   private def updatedTargetLayer(monkeys: List[Monkey], end: (Int, Int)): Vector[Vector[Place]] = {
@@ -178,62 +208,44 @@ case class Board(gameId: String,
     layers.updated(start._1, updatedLayer(layers(start._1), updatedStartPlace, start._2))
   }
 
-  private def awardBananaCard(landingPlace: Place): BananaCards = {
-    if (bananaCards.deck.nonEmpty) {
-      BananaCards(bananaCards.deck.tail, bananaCards.deck.head :: bananaCards.active, bananaCards.discard)
-    } else if (bananaCards.discard.nonEmpty) {
-      val r = new Random
-      val shuffled = r.shuffle(bananaCards.discard)
-      BananaCards(shuffled.tail, shuffled.head :: bananaCards.active, List())
-    } else {
-      bananaCards
-    }
-  }
-
-  private def withUpdatedStartLayer(monkeys: List[Monkey], start: (Int, Int), newMonkeyStarts: List[List[Monkey]]): Board = {
-    Board(
-      gameId,
-      playerTokens,
-      updatedStartLayer(monkeys, start),
-      newMonkeyStarts,
-      maxStack,
-      diceCount,
-      currentPlayer,
-      turnIndex,
-      playerCount,
-      bananaCards)
-  }
+  private def withUpdatedStartLayer(monkeys: List[Monkey], start: (Int, Int), newMonkeyStarts: List[List[Monkey]]): Board =
+    copy(
+      layers = updatedStartLayer(monkeys, start),
+      monkeyStarts = newMonkeyStarts,
+      pieceMotions = Nil)
 
   private def withUpdatedTargetLayer(monkeys: List[Monkey],
                                      end: (Int, Int),
                                      newMonkeyStarts: List[List[Monkey]]): Board = {
-    Board(
-      gameId,
-      playerTokens,
-      updatedTargetLayer(monkeys, end),
-      newMonkeyStarts,
-      maxStack,
-      diceCount,
-      currentPlayer,
-      turnIndex,
-      playerCount,
-      awardBananaCard(layers(end._1)(end._2)))
+    val updatedLayers = updatedTargetLayer(monkeys, end)
+    val updatedCards =
+      if (isBananaCardSpace(end._1, end._2)) bananaCards.awardAll(monkeys.map(_.playerId))
+      else bananaCards
+    copy(
+      layers = updatedLayers,
+      monkeyStarts = newMonkeyStarts,
+      bananaCards = updatedCards,
+      pieceMotions = Nil)
   }
 
   def slideMonkeysUp(mCoord: (Int, Int, Int, Int)): Board = {
-    val monkeys = layers(mCoord._2)(mCoord._3).monkeys.filter(_.playerId == mCoord._1)
+    if (mCoord._4 <= 0) throw new IllegalArgumentException("slide count must be positive")
+    val monkeys = layers(mCoord._2)(mCoord._3).monkeys.filter(_.playerId == mCoord._1).take(mCoord._4)
     val targetCoord = slideUpCoord((mCoord._2, mCoord._3))
     if (monkeys.length < mCoord._4) {
       throw new IllegalArgumentException("not enough monkeys to slide")
     } else if (!isMovable(monkeys, layers(targetCoord._1)(targetCoord._2))) {
       throw new IllegalArgumentException("illegal slide")
     }
-    this.withUpdatedStartLayer(monkeys, (mCoord._2, mCoord._3), monkeyStarts).
+    val resolved = this.withUpdatedStartLayer(monkeys, (mCoord._2, mCoord._3), monkeyStarts).
       withUpdatedTargetLayer(monkeys, targetCoord, monkeyStarts).resolveBumps()
+    resolved.copy(pieceMotions =
+      monkeys.map(monkey => PieceMotion(monkey, PieceMotion.SlideUp)))
   }
 
   def slideMonkeysDown(mCoord: (Int, Int, Int, Int)): Board = {
-    val monkeys = layers(mCoord._2)(mCoord._3).monkeys.filter(_.playerId == mCoord._1)
+    if (mCoord._4 <= 0) throw new IllegalArgumentException("slide count must be positive")
+    val monkeys = layers(mCoord._2)(mCoord._3).monkeys.filter(_.playerId == mCoord._1).take(mCoord._4)
     if (monkeys.length < mCoord._4) {
       throw new IllegalArgumentException("not enough monkeys to slide")
     }
@@ -243,12 +255,15 @@ case class Board(gameId: String,
         if (!isMovable(monkeys, layers(coord._1)(coord._2))) {
           throw new IllegalArgumentException("illegal slide")
         }
-        this.withUpdatedStartLayer(monkeys, (mCoord._2, mCoord._3), monkeyStarts).
+        val resolved = this.withUpdatedStartLayer(monkeys, (mCoord._2, mCoord._3), monkeyStarts).
           withUpdatedTargetLayer(monkeys, coord, monkeyStarts).resolveBumps()
+        resolved.copy(pieceMotions =
+          monkeys.map(monkey => PieceMotion(monkey, PieceMotion.SlideDown)))
       case None =>
         this.withUpdatedStartLayer(monkeys, (mCoord._2, mCoord._3),
-          monkeyStarts.updated(mCoord._1, monkeyStarts(mCoord._1) ++
-            layers(mCoord._2)(mCoord._3).monkeys.filter(_.playerId == mCoord._1).take(mCoord._4)))
+          monkeyStarts.updated(mCoord._1, monkeyStarts(mCoord._1) ++ monkeys))
+          .copy(pieceMotions =
+            monkeys.map(monkey => PieceMotion(monkey, PieceMotion.SlideDown)))
     }
 
   }
@@ -271,26 +286,40 @@ case class Board(gameId: String,
 
 
   def swapMonkeys(first: (Int, Int, Int), second: (Int, Int, Int)): Board = {
+    if ((first._2, first._3) == (second._2, second._3)) {
+      throw new IllegalArgumentException("cannot swap two monkeys on the same space")
+    }
+    if (first._2 < 0 || first._2 >= layers.length ||
+      first._3 < 0 || first._3 >= layers(first._2).length ||
+      second._2 < 0 || second._2 >= layers.length ||
+      second._3 < 0 || second._3 >= layers(second._2).length) {
+      throw new IllegalArgumentException("cannot swap outside the board")
+    }
     val startMonkey = layers(first._2)(first._3).monkeys.find(_.playerId == first._1).
       getOrElse(throw new IllegalArgumentException("cannot swap without source monkey"))
     val endMonkey = layers(second._2)(second._3).monkeys.find(_.playerId == second._1).
       getOrElse(throw new IllegalArgumentException("cannot swap without target monkey"))
-    this.withUpdatedStartLayer(
-      List(startMonkey),
-      (first._2, first._3),
-      monkeyStarts
-    ).withUpdatedTargetLayer(
-      List(startMonkey),
-      (second._2, second._3),
-      monkeyStarts
-    ).withUpdatedStartLayer(
-      List(endMonkey),
-      (second._2, second._3),
-      monkeyStarts
-    ).withUpdatedTargetLayer(
-      List(endMonkey),
-      (first._2, first._3),
-      monkeyStarts)
+    // Swap atomically: adding before removing would transiently overflow a
+    // full stack and reject a legal swap between two full places.
+    val firstPlaceUpdated = layers(first._2)(first._3)
+      .removeMonkeys(List(startMonkey))
+      .addMonkeys(List(endMonkey))
+    val layersAfterFirst = layers.updated(first._2, layers(first._2).updated(first._3, firstPlaceUpdated))
+    val secondPlaceUpdated = layersAfterFirst(second._2)(second._3)
+      .removeMonkeys(List(endMonkey))
+      .addMonkeys(List(startMonkey))
+    val updatedLayers = layersAfterFirst.updated(second._2,
+      layersAfterFirst(second._2).updated(second._3, secondPlaceUpdated))
+    val awards =
+      (if (isBananaCardSpace(second._2, second._3)) List(startMonkey.playerId) else Nil) ++
+        (if (isBananaCardSpace(first._2, first._3)) List(endMonkey.playerId) else Nil)
+    val updatedCards =
+      if (awards.nonEmpty) bananaCards.awardAll(awards) else bananaCards
+    copy(
+      layers = updatedLayers,
+      bananaCards = updatedCards,
+      pieceMotions = List(startMonkey, endMonkey).map(monkey =>
+        PieceMotion(monkey, PieceMotion.Swap)))
   }
 
   private def moveMonkeys(monkeys: List[Monkey], start: Option[(Int, Int)], end: Option[(Int, Int)]): Board = {
@@ -366,19 +395,206 @@ case class Board(gameId: String,
     advance(move)
   }
 
-  private def incrementTurn(): Board = {
+  def settleBumps(): Board = resolveBumps()
+
+  def withExtraRoll: Board = copy(extraRoll = true)
+
+  /**
+    * End the current turn: clear turn-scoped flags and pass play to the next
+    * player unless an extra-roll card was played. Newly earned banana cards
+    * have already been drawn into hands immediately.
+    */
+  def finishTurn(): Board = {
+    // New arrivals are awarded immediately; resolving any leftover pending
+    // awards here keeps older in-flight board states backwards compatible.
+    val awarded =
+      if (pendingBananaAwards.nonEmpty) bananaCards.awardAll(pendingBananaAwards)
+      else bananaCards
     val newCurrentPlayer =
-      if (bananaCards.active.nonEmpty) {
-        currentPlayer
-      } else {
-        (currentPlayer + 1) % playerCount
-      }
-    Board(gameId, playerTokens, layers, monkeyStarts, maxStack, diceCount, newCurrentPlayer, turnIndex + 1, playerCount, bananaCards)
+      if (extraRoll) currentPlayer else (currentPlayer + 1) % playerCount
+    copy(
+      bananaCards = awarded,
+      currentPlayer = newCurrentPlayer,
+      turnIndex = turnIndex + 1,
+      pendingBananaAwards = Nil,
+      awaitingEndTurn = false,
+      extraRoll = false)
   }
 
-  private def extractDice(move: Move, dice: List[Int]): List[Int] = {
-    dice.diff(move.distance)
+  /** Keep the turn open after moves when the player still holds cards. */
+  def pauseForCards(): Board = copy(awaitingEndTurn = true)
+
+  private def findMonkeyOnBoard(monkeyId: Int): Option[(Monkey, Int, Int)] = {
+    for {
+      (layer, layerIndex) <- layers.zipWithIndex
+      (place, placeIndex) <- layer.zipWithIndex
+      monkey <- place.monkeys.find(_.monkeyId == monkeyId)
+    } yield (monkey, layerIndex, placeIndex)
+  }.headOption
+
+  private def validateCardTargets(playerId: Int,
+                                  card: BananaCard,
+                                  targetMonkeyIds: List[Int]): List[(Int, Int, Int)] = {
+    if (targetMonkeyIds.distinct.length != targetMonkeyIds.length) {
+      throw new IllegalArgumentException("card targets must be different monkeys")
+    }
+    if (targetMonkeyIds.length != card.targets) {
+      throw new IllegalArgumentException(s"${card.name} expects ${card.targets} target(s)")
+    }
+    val resolved = targetMonkeyIds.map { monkeyId =>
+      findMonkeyOnBoard(monkeyId) match {
+        case Some((monkey, layerIndex, placeIndex)) =>
+          (monkey.playerId, layerIndex, placeIndex)
+        case None =>
+          throw new IllegalArgumentException(s"target monkey $monkeyId is not on the board")
+      }
+    }
+    card.targetFilter match {
+      case BananaCardTargetFilter.None =>
+        if (resolved.nonEmpty) throw new IllegalArgumentException(s"${card.name} needs no targets")
+      case BananaCardTargetFilter.Own =>
+        if (resolved.length != 1 || resolved.head._1 != playerId) {
+          throw new IllegalArgumentException(s"${card.name} needs one of your monkeys on the board")
+        }
+      case BananaCardTargetFilter.Any =>
+        if (resolved.length != 1) throw new IllegalArgumentException(s"${card.name} needs one monkey on the board")
+      case BananaCardTargetFilter.TwoOwn =>
+        if (resolved.length != 2 || !resolved.forall(_._1 == playerId)) {
+          throw new IllegalArgumentException(s"${card.name} needs two of your monkeys on the board")
+        }
+      case BananaCardTargetFilter.TwoAny =>
+        if (resolved.length != 2) throw new IllegalArgumentException(s"${card.name} needs two monkeys on the board")
+      case other =>
+        throw new IllegalArgumentException(s"unknown target filter '$other'")
+    }
+    resolved
   }
+
+  /**
+    * Play a card from `playerId`'s hand as a free action during their turn.
+    * The card effect runs in MonkeyTalk with target symbols resolved from the
+    * selected board pieces. If anything fails, the original board is left
+    * untouched and the card stays in hand.
+    */
+  def playBananaCard(playerId: Int, cardId: Int, targetMonkeyIds: List[Int]): Board = {
+    if (currentPlayer != playerId) {
+      throw new IllegalArgumentException("it is not player " + playerId + "'s turn")
+    }
+    val card = bananaCards.hand(playerId).find(_.id == cardId)
+      .getOrElse(throw new IllegalArgumentException(s"card $cardId is not in player $playerId's hand"))
+    val resolvedTargets = validateCardTargets(playerId, card, targetMonkeyIds)
+    val targetSymbols = resolvedTargets.zipWithIndex.flatMap {
+      case ((targetPlayer, targetLayer, targetPlace), index) =>
+        val prefix = if (index == 0) "target" else "other"
+        Map(
+          s"${prefix}Player" -> targetPlayer,
+          s"${prefix}Layer" -> targetLayer,
+          s"${prefix}Place" -> targetPlace)
+    }.toMap
+    // Remove the card from hand before its effect runs so any cards earned
+    // by the effect see the freed hand slot and respect the 7-card limit.
+    // Keep it out of the discard pile while the effect resolves so an empty
+    // deck cannot reshuffle and redraw the very card being played. It joins
+    // the discard pile once the effect has finished.
+    val (playedCard, cardsAfterPlay) = bananaCards.removeFromHand(playerId, cardId).get
+    val boardForEffect = copy(bananaCards = cardsAfterPlay)
+    val afterEffect =
+      new MonkeyTalk(boardForEffect, targetSymbols).execute(card.monkeyTalk).settleBumps()
+    afterEffect.copy(bananaCards = afterEffect.bananaCards.discardCard(playedCard))
+  }
+
+  def applyMovesStrict(moves: List[Move]): Board =
+    moves.foldLeft(this) { (board, move) => board.applyMoveStrict(move).resolveBumps() }
+
+  /**
+    * Move `monkeyCount` individual monkeys from `source` by `distance` each as
+    * one group. Unlike a stacked dice `Move` (whose distance values sum), all
+    * movers here land on the same destination and their combined occupancy is
+    * checked together so a multi-monkey stomp is legal when the single-monkey
+    * rule says one of them could fit and an opponent is present.
+    */
+  def applyGroupMoveStrict(playerId: Int,
+                           source: Option[(Int, Int)],
+                           monkeyCount: Int,
+                           distance: Int): Board = {
+    if (monkeyCount <= 0) throw new IllegalArgumentException("move count must be positive")
+    if (distance <= 0) throw new IllegalArgumentException("move distance must be positive")
+    val monkeys = source match {
+      case None =>
+        if (monkeyStarts(playerId).length < monkeyCount) {
+          throw new IllegalArgumentException("not enough monkeys in camp")
+        }
+        monkeyStarts(playerId).take(monkeyCount)
+      case Some((layerIndex, placeIndex)) =>
+        if (layerIndex < 0 || layerIndex >= layers.length ||
+          placeIndex < 0 || placeIndex >= layers(layerIndex).length) {
+          throw new IllegalArgumentException("move source is outside the board")
+        }
+        val own = layers(layerIndex)(placeIndex).monkeys.filter(_.playerId == playerId)
+        if (own.length < monkeyCount) {
+          throw new IllegalArgumentException("not enough monkeys at the move source")
+        }
+        own.take(monkeyCount)
+    }
+    val target = targetIndex(playerId, source, distance)
+    if (!isMovable(playerId, monkeyCount, layers(target._1)(target._2))) {
+      throw new IllegalArgumentException("move destination is blocked")
+    }
+    moveMonkeys(monkeys, source, Some(target)).resolveBumps()
+  }
+
+  private def applyMoveStrict(move: Move): Board = {
+    if (move.monkeyCount <= 0) throw new IllegalArgumentException("move count must be positive")
+    if (move.distance.isEmpty || move.distance.exists(_ <= 0)) {
+      throw new IllegalArgumentException("move distance must be positive")
+    }
+    if (move.monkeyCount > 1 &&
+      (move.distance.length != move.monkeyCount || !move.distance.forall(_ == move.distance.head))) {
+      throw new IllegalArgumentException("illegal stacked move")
+    }
+    sourceOf(move) match {
+      case None =>
+        if (monkeyStarts(move.playerId).length < move.monkeyCount) {
+          throw new IllegalArgumentException("not enough monkeys in camp")
+        }
+      case Some((layerIndex, placeIndex)) =>
+        if (layerIndex < 0 || layerIndex >= layers.length ||
+          placeIndex < 0 || placeIndex >= layers(layerIndex).length) {
+          throw new IllegalArgumentException("move source is outside the board")
+        }
+        val own = layers(layerIndex)(placeIndex).monkeys.count(_.playerId == move.playerId)
+        if (own < move.monkeyCount) {
+          throw new IllegalArgumentException("not enough monkeys at the move source")
+        }
+    }
+    val target = targetIndex(move.playerId, sourceOf(move), move.distance.sum)
+    if (!isMovable(move.playerId, move.monkeyCount, layers(target._1)(target._2))) {
+      throw new IllegalArgumentException("move destination is blocked")
+    }
+    makeMove(move)
+  }
+
+  /** Remove one matching rolled die for each used value, or None if a value was not rolled. */
+  private def consumeDiceValues(dice: List[Int], used: List[Int]): Option[List[Int]] = {
+    def removeOne(remaining: List[Int], value: Int): Option[List[Int]] = {
+      val index = remaining.indexOf(value)
+      if (index < 0) None
+      else Some(remaining.patch(index, Nil, 1))
+    }
+    used.foldLeft(Option(dice)) { (remaining, value) =>
+      remaining.flatMap(removeOne(_, value))
+    }
+  }
+
+  private def extractDice(move: Move, dice: List[Int]): List[Int] =
+    consumeDiceValues(dice, move.distance).getOrElse(
+      throw new IllegalStateException("dice have not been consumed"))
+
+  /** Rolled dice left after all moves, or None when a move uses a value that was not rolled. */
+  private def remainingDiceAfter(moves: List[Move], dice: List[Int]): Option[List[Int]] =
+    moves.foldLeft(Option(dice)) { (remaining, move) =>
+      remaining.flatMap(consumeDiceValues(_, move.distance))
+    }
 
   private def monkeysAt(board: Board, playerId: Int, source: Option[(Int, Int)]): List[Monkey] =
     source match {
@@ -415,13 +631,11 @@ case class Board(gameId: String,
   }
 
   private def validatedMoveOption(playerId: Int, moves: List[Move], dice: List[Int]): Option[MoveOption] =
-    Try(consumeDice(moves, dice)).toOption.map(_ => MoveOption(moves, moves.map(move => stepFor(playerId, move))))
+    Try(applyDiceMoves(moves, dice)).toOption.map(_ =>
+      MoveOption(moves, moves.map(move => stepFor(playerId, move))))
 
-  /**
-   * Every legal way for `playerId` to play `dice`, derived from the same rules
-   * as `consumeDice`. Used by the move-selection interface.
-   */
-  def possibleTurnOptions(playerId: Int, dice: List[Int]): TurnOptions = {
+  /** Complete legal plays that consume every rolled die. */
+  private def fullTurnOptions(playerId: Int, dice: List[Int]): List[MoveOption] = {
     val isDouble = dice.length == 2 && dice.head == dice.last
     val allOnes = dice.nonEmpty && dice.forall(_ == 1)
     val startingSources = sourcesFor(this, playerId)
@@ -469,12 +683,46 @@ case class Board(gameId: String,
       }
 
     val candidateMoveLists = (onePieceSum ++ twoPieceSum).map(move => List(move)) ++ twoDecisionCandidates
-    val options = candidateMoveLists.distinct.flatMap(moves => validatedMoveOption(playerId, moves, dice))
-    TurnOptions(
-      dice = dice,
-      kind = if (allOnes) "doubleOnes" else if (isDouble) "double" else "normal",
-      advanceAll = allOnes,
-      options = options)
+    candidateMoveLists.distinct.flatMap(moves => validatedMoveOption(playerId, moves, dice))
+  }
+
+  /** Legal single-die moves offered only when no full-dice play exists. */
+  private def partialTurnOptions(playerId: Int, dice: List[Int]): List[MoveOption] = {
+    val startingSources = sourcesFor(this, playerId)
+    val candidates = for {
+      die <- dice.distinct
+      source <- startingSources
+      if monkeysAt(this, playerId, source).nonEmpty
+    } yield List(moveFrom(playerId, source, 1, List(die)))
+    candidates.distinct.flatMap(moves => validatedMoveOption(playerId, moves, dice))
+  }
+
+  /**
+    * Every legal way for `playerId` to play `dice`, derived from the same rules
+    * as `consumeDice`. Used by the move-selection interface.
+    */
+  def possibleTurnOptions(playerId: Int, dice: List[Int]): TurnOptions = {
+    val isDouble = dice.length == 2 && dice.head == dice.last
+    val allOnes = dice.nonEmpty && dice.forall(_ == 1)
+    val kind = if (allOnes) "doubleOnes" else if (isDouble) "double" else "normal"
+    val canAdvanceAll = allOnes && advanceAllHasMoves(playerId)
+    val full = fullTurnOptions(playerId, dice)
+    if (full.nonEmpty) {
+      TurnOptions(dice, kind, advanceAll = canAdvanceAll, options = full)
+    } else if (canAdvanceAll) {
+      // Double 1s always have Advance All as their complete play.
+      TurnOptions(dice, kind, advanceAll = true, options = Nil)
+    } else if (allOnes) {
+      // Advance All would move nothing, so there is no legal play at all.
+      TurnOptions(dice, kind, advanceAll = false, options = Nil, stuck = true)
+    } else {
+      val partial = partialTurnOptions(playerId, dice)
+      if (partial.nonEmpty) {
+        TurnOptions(dice, kind, advanceAll = false, options = partial, partial = true)
+      } else {
+        TurnOptions(dice, kind, advanceAll = false, options = Nil, stuck = true)
+      }
+    }
   }
 
   def winner(): Int = {
@@ -486,28 +734,49 @@ case class Board(gameId: String,
     winners.indexWhere(_ == true)
   }
 
-  def allMove(playerId: Int, distance: Int): List[Move] = {
-    layers.zipWithIndex.reverse.flatMap(layerTuple =>
-      layerTuple._1.zipWithIndex.
-        filter(_._1.monkeys.count(_.playerId == playerId) > 0).reverse.
-        flatMap {
-          placeTuple =>
-            for {
-              monkey <- placeTuple._1.monkeys if monkey.playerId == playerId
-              move = Move(playerId, Some(layerTuple._2), Some(placeTuple._2), 1, List(1))
+  def allMove(playerId: Int, distance: Int): List[Move] =
+    allMovesMatching(playerId, None, None, distance)
+
+  /**
+    * One single-monkey move per monkey of `playerId` matching optional layer
+    * and place filters. `distance` is honoured (the old implementation
+    * hard-coded `List(1)`).
+    */
+  def allMovesMatching(playerId: Int,
+                       layerFilter: Option[Int],
+                       placeFilter: Option[Int],
+                       distance: Int): List[Move] = {
+    layers.zipWithIndex.reverse.flatMap {
+      case (layer, layerIndex) =>
+        if (layerFilter.exists(_ != layerIndex)) Nil
+        else layer.zipWithIndex.reverse.flatMap {
+          case (place, placeIndex) =>
+            if (placeFilter.exists(_ != placeIndex)) Nil
+            else for {
+              monkey <- place.monkeys if monkey.playerId == playerId
+              move = Move(playerId, Some(layerIndex), Some(placeIndex), 1, List(distance))
             } yield move
-        }).toList
+        }
+    }.toList
   }
 
-  private def advanceAll(playerId: Int): Board = {
+  private def advanceAllMoves(playerId: Int): List[Move] = {
     val moveOneOn: List[Move] =
       if (monkeyStarts(playerId).nonEmpty &&
         isMovable(List(monkeyStarts(playerId).head), layers(0)(entranceIndex(playerId)))) {
         List(Move(playerId, None, None, 1, List(1)))
       } else Nil
     val moveAllOne: List[Move] = allMove(playerId, 1)
-    val moves: List[Move] = moveOneOn ++ moveAllOne
-    makePossibleMoves(moves)
+    moveOneOn ++ moveAllOne
+  }
+
+  private def advanceAll(playerId: Int): Board =
+    makePossibleMoves(advanceAllMoves(playerId))
+
+  /** True when the double-1s Advance All action would actually move a piece. */
+  private def advanceAllHasMoves(playerId: Int): Boolean = {
+    val advanced = advanceAll(playerId)
+    advanced.layers != layers || advanced.monkeyStarts != monkeyStarts
   }
 
   private def sourceOf(move: Move): Option[(Int, Int)] =
@@ -555,8 +824,111 @@ case class Board(gameId: String,
     else slideMonkeysDown(descriptorList.head).slideMonkeysDown(descriptorList.tail)
   }
 
-  @tailrec
-  final def consumeDice(diceDecisions: List[Move], diceRolls: List[Int]): Board = {
+  private def checkWinners(): Unit = {
+    val winners: IndexedSeq[Boolean] =
+      for {
+        i <- 0 until playerCount
+        won = checkWinCondition(i)
+      } yield won
+    if (winners.count(_ == true) == 1) {
+      throw new IllegalStateException("game is already won")
+    } else if (winners.count(_ == true) > 1) {
+      throw new IllegalStateException("there can be only one!")
+    }
+  }
+
+  private def applyDecisions(diceDecisions: List[Move], diceRolls: List[Int]): Board = {
+    if (diceDecisions.isEmpty) {
+      if (diceRolls.nonEmpty && diceRolls.forall(_ == 1)) advanceAll(currentPlayer)
+      else this
+    } else {
+      val decision = diceDecisions.head
+      if (decision.playerId != currentPlayer) {
+        throw new IllegalArgumentException("it is not player " + decision.playerId + "'s turn")
+      }
+      val remainingDecisions = diceDecisions.tail
+      val remainingDice = extractDice(decision, diceRolls)
+      if (diceRolls.length > diceCount && !diceRolls.forall(_ == 1)) {
+        throw new IllegalStateException("cannot move more monkeys than the number of dice")
+      } else if (remainingDecisions.isEmpty) {
+        makeMove(decision)
+      } else {
+        makeMove(decision).applyDecisions(remainingDecisions, remainingDice)
+      }
+    }
+  }
+
+  /**
+    * Apply moves and resolve the turn's dice policy. When the submitted moves
+    * leave dice unused and no full-dice play existed, one banana card is
+    * awarded immediately. Returns the resolved board and whether the card was
+    * awarded for unused dice.
+    */
+  private def resolveDiceMoves(diceDecisions: List[Move], diceRolls: List[Int]): (Board, Boolean) = {
+    val allOnes = diceRolls.nonEmpty && diceRolls.forall(_ == 1)
+    if (diceDecisions.isEmpty) {
+      if (allOnes) {
+        val applied = applyDiceMoves(Nil, diceRolls)
+        val moved = applied.layers != layers || applied.monkeyStarts != monkeyStarts
+        if (moved) (applied, false)
+        else if (possibleTurnOptions(currentPlayer, diceRolls).stuck) {
+          (copy(bananaCards = bananaCards.award(currentPlayer)), true)
+        } else {
+          throw new IllegalArgumentException("moves are required while a legal play exists")
+        }
+      } else if (possibleTurnOptions(currentPlayer, diceRolls).stuck) {
+        (copy(bananaCards = bananaCards.award(currentPlayer)), true)
+      } else {
+        throw new IllegalArgumentException("moves are required while a legal play exists")
+      }
+    } else {
+      val fullPlayAvailable = fullTurnOptions(currentPlayer, diceRolls).nonEmpty ||
+        (allOnes && advanceAllHasMoves(currentPlayer))
+      val leftover = remainingDiceAfter(diceDecisions, diceRolls).getOrElse(
+        throw new IllegalStateException("dice have not been consumed"))
+      if (leftover.nonEmpty && fullPlayAvailable) {
+        throw new IllegalStateException("you must use all rolled dice when a legal play exists")
+      }
+      val applied = applyDiceMoves(diceDecisions, diceRolls)
+      if (leftover.nonEmpty) {
+        val awarded = applied.copy(
+          bananaCards = applied.bananaCards.award(applied.currentPlayer))
+        (awarded, true)
+      } else {
+        (applied, false)
+      }
+    }
+  }
+
+  /**
+    * Apply the moves for a dice roll and resolve bumps, but leave the turn
+    * open so a player holding cards can play them after moving.
+    */
+  def applyDiceMoves(diceDecisions: List[Move], diceRolls: List[Int]): Board = {
+    applyDecisions(diceDecisions, diceRolls).resolveBumps()
+  }
+
+  /**
+    * Resolve a roll for which no legal move exists (including no legal
+    * Advance All on double 1s): award one banana card and pause for card play
+    * / End Turn, or finish immediately if there is no card to hold.
+    */
+  def claimStuckRoll(dice: List[Int]): Board = {
+    checkWinners()
+    val options = possibleTurnOptions(currentPlayer, dice)
+    if (!options.stuck || options.options.nonEmpty || options.partial) {
+      throw new IllegalStateException("a legal move exists for this roll")
+    }
+    val awarded = copy(bananaCards = bananaCards.award(currentPlayer))
+    if (awarded.bananaCards.hand(currentPlayer).nonEmpty) awarded.pauseForCards()
+    else awarded.finishTurn()
+  }
+
+  /**
+    * Normal end-of-turn resolution, used by tests and any caller that wants
+    * the turn to finish immediately (e.g. dice moves with an empty hand).
+    */
+  def consumeDice(diceDecisions: List[Move], diceRolls: List[Int]): Board = {
     val winners: IndexedSeq[Boolean] =
       for {
         i <- 0 until playerCount
@@ -566,31 +938,24 @@ case class Board(gameId: String,
       this
     } else if (winners.count(_ == true) > 1) {
       throw new IllegalStateException("there can be only one!")
+    } else if (diceDecisions.isEmpty && !diceRolls.forall(_ == 1)) {
+      this
     } else {
-      if (diceDecisions.isEmpty) {
-        if (diceRolls.forall(_ == 1)) {
-          advanceAll(currentPlayer).resolveBumps().incrementTurn()
-        } else {
-          this
-        }
-      } else {
-        val decision = diceDecisions.head
-        if (decision.playerId != currentPlayer) {
-          throw new IllegalArgumentException("it is not player " + decision.playerId + "'s turn")
-        }
-        val remainingDecisions = diceDecisions.tail
-        val remainingDice = extractDice(decision, diceRolls)
-        if (diceRolls.length > diceCount && !diceRolls.forall(_ == 1)) {
-          throw new IllegalStateException("cannot move more monkeys than the number of dice")
-        } else if (remainingDice.nonEmpty && remainingDice.length == diceRolls.length) {
-          throw new IllegalStateException("dice have not been consumed")
-        } else if (remainingDecisions.isEmpty) {
-          makeMove(decision).resolveBumps().incrementTurn()
-        } else {
-          makeMove(decision).consumeDice(remainingDecisions, remainingDice)
-        }
-      }
+      val (resolved, _) = resolveDiceMoves(diceDecisions, diceRolls)
+      resolved.finishTurn()
     }
+  }
+
+  /**
+    * Controller move resolution: if the current player still holds banana
+    * cards after the moves resolve (including a card awarded for unused dice),
+    * pause in the post-move card window; otherwise end the turn normally.
+    */
+  def consumeDiceOrPause(diceDecisions: List[Move], diceRolls: List[Int]): Board = {
+    checkWinners()
+    val (resolved, _) = resolveDiceMoves(diceDecisions, diceRolls)
+    if (resolved.bananaCards.hand(resolved.currentPlayer).nonEmpty) resolved.pauseForCards()
+    else resolved.finishTurn()
   }
 
   private def updatedLayer(layer: Vector[Place], newPlace: Place, placeIndex: Int): Vector[Place] = {
@@ -613,6 +978,7 @@ object MonkeyStartGenerator {
 
 object LayerGenerator {
   val layerCount = 6
+  val bananaSpaceSpacing = 6
 
   def generateLayers(playerCount: Int): Vector[Vector[Place]] = {
     (for {
@@ -636,4 +1002,42 @@ object LayerGenerator {
       case _ => throw new IllegalStateException("layer index out of range")
     }
   }
+
+  def pathLength(layers: Vector[Vector[Place]]): Int = layers.map(_.length).sum
+
+  def pathIndex(layer: Int, place: Int, layers: Vector[Vector[Place]]): Int =
+    layers.take(layer).map(_.length).sum + place
+
+  def placeAtPathIndex(index: Int, layers: Vector[Vector[Place]]): Option[(Int, Int)] = {
+    if (index < 0) None
+    else {
+      def locate(remaining: Int, layerIndex: Int): Option[(Int, Int)] = {
+        if (layerIndex >= layers.length) None
+        else if (remaining < layers(layerIndex).length) Some((layerIndex, remaining))
+        else locate(remaining - layers(layerIndex).length, layerIndex + 1)
+      }
+      locate(index, 0)
+    }
+  }
+
+  /**
+    * Banana spaces: the first is one path step after the furthest-ahead
+    * starting entrance (playerCount - 1's outer-layer entrance), then one
+    * every [[bananaSpaceSpacing]] path spaces, stopping before the summit.
+    */
+  def bananaCardSpaces(layers: Vector[Vector[Place]]): Set[(Int, Int)] = {
+    val playerCount = layers.headOption.map(_.length / sideLength(0)).getOrElse(0)
+    val total = pathLength(layers)
+    if (playerCount <= 0 || total <= 1) Set.empty
+    else {
+      val first = sideLength(0) * (playerCount - 1) + 1
+      Iterator.iterate(first)(_ + bananaSpaceSpacing)
+        .takeWhile(_ < total - 1)
+        .flatMap(index => placeAtPathIndex(index, layers))
+        .toSet
+    }
+  }
+
+  def bananaCardSpaces(playerCount: Int): Set[(Int, Int)] =
+    bananaCardSpaces(generateLayers(playerCount))
 }

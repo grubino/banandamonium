@@ -4,7 +4,7 @@ import javax.inject.{Inject, Singleton}
 import model.{Board, DiceRolls, Turn}
 import org.mongodb.scala._
 import org.mongodb.scala.model.Filters.{and, equal, in}
-import org.mongodb.scala.model.Sorts.descending
+import org.mongodb.scala.model.Sorts.{descending, orderBy}
 import org.mongodb.scala.model.Updates.addToSet
 
 import scala.concurrent.{ExecutionContext, Future}
@@ -41,20 +41,28 @@ class MongoBoardRepository @Inject() (mongo: MongoSupport)(implicit ec: Executio
   private val turns: MongoCollection[Turn] = mongo.database.getCollection[Turn]("turns")
 
   override def currentBoard(gameId: String): Future[Option[Board]] =
-    boards.find(equal("gameId", gameId)).sort(descending("turnIndex")).first().toFutureOption()
+    boards.find(equal("gameId", gameId))
+      .sort(orderBy(descending("stateIndex"), descending("turnIndex")))
+      .first().toFutureOption()
 
   override def boardAtTurn(gameId: String, turnIndex: Int): Future[Option[Board]] =
-    boards.find(and(equal("gameId", gameId), equal("turnIndex", turnIndex))).first().toFutureOption()
+    boards.find(and(equal("gameId", gameId), equal("turnIndex", turnIndex)))
+      .sort(descending("stateIndex"))
+      .first().toFutureOption()
 
   override def allBoards(gameId: String): Future[List[Board]] =
-    boards.find(equal("gameId", gameId)).sort(descending("turnIndex")).toFuture().map(_.toList)
+    boards.find(equal("gameId", gameId))
+      .sort(orderBy(descending("stateIndex"), descending("turnIndex")))
+      .toFuture().map(_.toList)
 
   override def insertBoard(board: Board): Future[Unit] =
     boards.insertOne(board).toFuture().map(_ => ())
 
   override def boardsForTokens(tokens: List[String]): Future[List[Board]] =
     if (tokens.isEmpty) Future.successful(Nil)
-    else boards.find(in("playerTokens", tokens: _*)).sort(descending("turnIndex")).toFuture().map(_.toList)
+    else boards.find(in("playerTokens", tokens: _*))
+      .sort(orderBy(descending("stateIndex"), descending("turnIndex")))
+      .toFuture().map(_.toList)
 
   override def addPlayerToken(gameId: String, token: String): Future[Unit] =
     boards.updateMany(equal("gameId", gameId), addToSet("playerTokens", token)).toFuture().map(_ => ())

@@ -9,5 +9,5 @@ package model
 case class Turn(gameId: String,
                 playerIndex: Int,
                 moves: List[Move],
-                bananaCards: List[BananaCard],
+                bananaCards: List[BananaCardPlay],
                 turnIndex: Option[Int])

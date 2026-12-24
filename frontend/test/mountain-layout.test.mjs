@@ -7,9 +7,13 @@ import {
   MOUNTAIN_HEIGHT,
   MOUNTAIN_RADIUS,
   SUMMIT_RING_RADIUS,
+  TRAIL_TEXTURE_TILE_LENGTH,
+  TRAIL_WIDTH,
   WORLD_RADIUS,
   buildTerrainGeometryData,
   buildTrailGeometryData,
+  buildTrailPebbleGeometryData,
+  buildTrailSkirtGeometryData,
   createMountainLayout,
   terrainHeightAt,
   terrainLayerCoordinateAtV,
@@ -342,4 +346,102 @@ test('terrain heightfield and trail geometry arrays are valid', () => {
   assert.equal(trail.indices.length, 24 * 6);
   assert.ok(Math.max(...trail.indices) < trail.vertexCount);
   assert.ok(trail.positions.every(Number.isFinite));
+});
+
+test('trail ribbon has ragged dirt shoulders and arc-length tiling', () => {
+  const trail = buildTrailGeometryData({ samples: 160 });
+  const count = trail.vertexCount / 2;
+  const widths = [];
+  const centres = [];
+  for (let i = 0; i < count; i++) {
+    const left = {
+      x: trail.positions[i * 6],
+      y: trail.positions[i * 6 + 1],
+      z: trail.positions[i * 6 + 2]
+    };
+    const right = {
+      x: trail.positions[i * 6 + 3],
+      y: trail.positions[i * 6 + 4],
+      z: trail.positions[i * 6 + 5]
+    };
+    widths.push(Math.hypot(left.x - right.x, left.z - right.z));
+    centres.push({
+      x: (left.x + right.x) / 2,
+      y: (left.y + right.y) / 2,
+      z: (left.z + right.z) / 2
+    });
+  }
+  const minWidth = Math.min(...widths);
+  const maxWidth = Math.max(...widths);
+  // Shoulders wander enough to look trodden without pinching below the pads.
+  assert.ok(maxWidth - minWidth > 0.06,
+    `trail width varies by ${(maxWidth - minWidth).toFixed(3)}`);
+  assert.ok(minWidth > 0.45,
+    `trail stays wide enough for pads (${minWidth.toFixed(3)})`);
+  assert.ok(maxWidth < TRAIL_WIDTH * 1.35,
+    'trail stays a path, not a plaza');
+
+  // UV v advances with world arc length in tile-length units so the dirt
+  // texture tiles uniformly along the whole climb.
+  let arc = 0;
+  assert.equal(trail.uvs[1], 0);
+  for (let i = 1; i < count; i++) {
+    arc += distance(centres[i - 1], centres[i]);
+    const v = trail.uvs[i * 4 + 1];
+    assert.equal(trail.uvs[i * 4 + 3], v);
+    assert.ok(v > trail.uvs[(i - 1) * 4 + 1], 'UV v increases along the trail');
+    const expected = arc / TRAIL_TEXTURE_TILE_LENGTH;
+    assert.ok(Math.abs(v - expected) < 0.05 + expected * 0.015,
+      `UV v at sample ${i} (${v.toFixed(3)}) tracks arc length (${expected.toFixed(3)})`);
+  }
+  assert.ok(trail.uvs[(count - 1) * 4 + 1] > 10,
+    'texture repeats many times along the trail');
+});
+
+test('trail banks hang from both shoulders down into the terrain', () => {
+  const samples = 64;
+  const skirt = buildTrailSkirtGeometryData({ samples });
+  assert.equal(skirt.vertexCount, (samples + 1) * 4);
+  assert.equal(skirt.indices.length, samples * 12);
+  assert.ok(Math.max(...skirt.indices) < skirt.vertexCount);
+  assert.ok(skirt.positions.every(Number.isFinite));
+  assert.ok(skirt.normals.every(Number.isFinite));
+  for (let i = 0; i <= samples; i++) {
+    const base = i * 4;
+    for (const side of [0, 2]) {
+      const top = (base + side) * 3;
+      const bottom = (base + side + 1) * 3;
+      const height = skirt.positions[top + 1] - skirt.positions[bottom + 1];
+      assert.ok(height > 0.05,
+        `bank at sample ${i} reaches the terrain (${height.toFixed(3)})`);
+      assert.ok(
+        Math.hypot(
+          skirt.positions[top] - skirt.positions[bottom],
+          skirt.positions[top + 2] - skirt.positions[bottom + 2]
+        ) < 1e-6,
+        'bank hangs vertically from the trail edge'
+      );
+    }
+  }
+});
+
+test('trail pebbles are valid unit-normal geometry inside the world', () => {
+  const count = 40;
+  const pebbles = buildTrailPebbleGeometryData({ count, seed: 123 });
+  assert.equal(pebbles.vertexCount, count * 24);
+  assert.equal(pebbles.indices.length, count * 24);
+  assert.ok(Math.max(...pebbles.indices) < pebbles.vertexCount);
+  assert.ok(pebbles.positions.every(Number.isFinite));
+  for (let i = 0; i < pebbles.vertexCount; i++) {
+    const nx = pebbles.normals[i * 3];
+    const ny = pebbles.normals[i * 3 + 1];
+    const nz = pebbles.normals[i * 3 + 2];
+    assert.ok(Math.abs(Math.hypot(nx, ny, nz) - 1) < 1e-5,
+      `pebble normal ${i} is unit length`);
+    const x = pebbles.positions[i * 3];
+    const y = pebbles.positions[i * 3 + 1];
+    const z = pebbles.positions[i * 3 + 2];
+    assert.ok(Math.hypot(x, z) <= WORLD_RADIUS);
+    assert.ok(y > -0.1 && y < MOUNTAIN_HEIGHT + 1, 'pebbles stay on the trail');
+  }
 });
