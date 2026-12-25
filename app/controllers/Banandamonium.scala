@@ -6,6 +6,7 @@ import java.util.UUID
 import javax.inject.Inject
 
 import at.favre.lib.crypto.bcrypt.BCrypt
+import agent.AgentService
 import auth.{AuthenticatedRequest, TokenAction}
 import model._
 import play.api.{Environment, Mode}
@@ -21,6 +22,7 @@ class Banandamonium @Inject() (
     players: PlayerRepository,
     boards: BoardRepository,
     tokenAction: TokenAction,
+    agentService: AgentService,
     environment: Environment
 )(implicit ec: ExecutionContext)
   extends AbstractController(cc) {
@@ -76,9 +78,13 @@ class Banandamonium @Inject() (
       case Some(board) =>
         authorizeSeat(board, player, playerId) match {
           case Left(result) => Future.successful(result)
+          case Right(_) if board.isAgentSeat(playerId) =>
+            Future.successful(Conflict(Json.obj("error" -> "AI is playing this seat")))
           case Right(_) => body(board)
         }
     }
+
+  private def kickAgent(gameId: String): Unit = agentService.kick(gameId)
 
   private def sessionPlayer(request: RequestHeader): Future[Option[Player]] =
     request.session.get("token").map(_.trim).filter(_.nonEmpty) match {
@@ -92,10 +98,14 @@ class Banandamonium @Inject() (
     request.body.validate[RegistrationRequest].fold(
       _ => Future.successful(BadRequest(Json.obj("error" -> "invalid registration request"))),
       registration => {
-        val hash = BCrypt.withDefaults().hashToString(12, registration.password.toCharArray)
-        players.create(Player(registration.name, hash, List.empty)).map {
-          case true => Ok(Json.obj("name" -> registration.name))
-          case false => Conflict(Json.obj("error" -> "user already exists"))
+        if (Board.isAgentAccount(registration.name)) {
+          Future.successful(BadRequest(Json.obj("error" -> "reserved player name")))
+        } else {
+          val hash = BCrypt.withDefaults().hashToString(12, registration.password.toCharArray)
+          players.create(Player(registration.name, hash, List.empty)).map {
+            case true => Ok(Json.obj("name" -> registration.name))
+            case false => Conflict(Json.obj("error" -> "user already exists"))
+          }
         }
       }
     ).recover {
@@ -257,7 +267,10 @@ class Banandamonium @Inject() (
             Future.successful(Ok(Json.toJson(existing)))
           case _ =>
             val rolls = newRoll(id, board.turnIndex, board.diceCount)
-            boards.insertRolls(rolls).map(_ => Created(Json.toJson(rolls)))
+            boards.insertRolls(rolls).map { _ =>
+              kickAgent(id)
+              Created(Json.toJson(rolls))
+            }
         }
       }
     }.recover {
@@ -290,7 +303,10 @@ class Banandamonium @Inject() (
                     val newBoard = board.consumeDiceOrPause(turn.moves, rolls.diceRolls).withNextState
                     val storedTurn = turn.copy(turnIndex = Some(board.turnIndex))
                     boards.insertBoard(newBoard).zip(boards.insertTurn(storedTurn))
-                      .map(_ => Ok(Json.toJson(turn)))
+                      .map { _ =>
+                        kickAgent(id)
+                        Ok(Json.toJson(turn))
+                      }
                 }
               }
             }.recover {
@@ -317,7 +333,10 @@ class Banandamonium @Inject() (
           case Some(rolls) =>
             try {
               val stored = board.claimStuckRoll(rolls.diceRolls).withNextState
-              boards.insertBoard(stored).map(_ => Ok(Json.toJson(stored)))
+              boards.insertBoard(stored).map { _ =>
+                kickAgent(id)
+                Ok(Json.toJson(stored))
+              }
             } catch {
               case e: Throwable =>
                 Future.successful(BadRequest("could not award stuck banana card: " + e.getMessage))
@@ -344,7 +363,10 @@ class Banandamonium @Inject() (
                   if (played.awaitingEndTurn && played.bananaCards.hand(playerId).isEmpty) played.finishTurn()
                   else played
                 val stored = finalized.withNextState
-                boards.insertBoard(stored).map(_ => Ok(Json.toJson(stored)))
+                boards.insertBoard(stored).map { _ =>
+                  kickAgent(id)
+                  Ok(Json.toJson(stored))
+                }
               } catch {
                 case e: Throwable => Future.successful(BadRequest("could not play card: " + e.getMessage))
               }
@@ -363,7 +385,10 @@ class Banandamonium @Inject() (
         Future.successful(BadRequest("turn is not awaiting end"))
       } else {
         val stored = board.finishTurn().withNextState
-        boards.insertBoard(stored).map(_ => Ok(Json.toJson(stored)))
+        boards.insertBoard(stored).map { _ =>
+          kickAgent(id)
+          Ok(Json.toJson(stored))
+        }
       }
     }
   }
@@ -427,7 +452,10 @@ class Banandamonium @Inject() (
       case Some(current) if !participates(current, request.player) =>
         Future.successful(Forbidden("you are not a participant in board " + id))
       case Some(_) =>
-        boards.allBoards(id).map(bs => Ok(Json.toJson(bs)))
+        boards.allBoards(id).map { bs =>
+          kickAgent(id)
+          Ok(Json.toJson(bs))
+        }
     }
   }
 
@@ -438,6 +466,124 @@ class Banandamonium @Inject() (
         seatForPlayer(board, request.player) match {
           case Some(0) => boards.dropGame(id).map(_ => NoContent)
           case _ => Future.successful(Forbidden("only the game creator can delete this game"))
+        }
+    }
+  }
+
+  // --- AI player agent ------------------------------------------------------
+
+  def addAgentSeat(id: String): Action[AnyContent] = Authenticated.async { implicit request =>
+    boards.currentBoard(id).flatMap {
+      case None => Future.successful(NotFound("board " + id + " doesn't exist"))
+      case Some(board) if board.hasWinner =>
+        Future.successful(Conflict(Json.obj("error" -> "game is already finished")))
+      case Some(board) if !seatForPlayer(board, request.player).contains(0) =>
+        Future.successful(Forbidden("only the game creator can add an AI player"))
+      case Some(board) =>
+        resolveBoardAccounts(board).flatMap { accounts =>
+          if (accounts.length >= board.playerCount) {
+            Future.successful(Conflict(Json.obj("error" -> "board is full")))
+          } else {
+            val seat = accounts.length
+            val placeholder = Board.AgentAccountPrefix + id + ":" + seat + ":" + UUID.randomUUID()
+            val updatedSeats = (board.agentSeats :+ seat).distinct.sorted
+            boards.setPlayerAccounts(id, accounts :+ placeholder).flatMap { _ =>
+              boards.setAgentSeats(id, updatedSeats).map { _ =>
+                kickAgent(id)
+                Ok(Json.obj("playerId" -> seat, "isAgent" -> true))
+              }
+            }
+          }
+        }
+    }
+  }
+
+  def toggleAgentSeat(id: String, seat: Int): Action[JsValue] =
+    Authenticated.async(parse.json) { implicit request =>
+      (request.body \ "enabled").asOpt[Boolean] match {
+        case None => Future.successful(BadRequest("enabled boolean is required"))
+        case Some(enabled) =>
+          boards.currentBoard(id).flatMap {
+            case None => Future.successful(NotFound("board " + id + " doesn't exist"))
+            case Some(board) if board.hasWinner =>
+              Future.successful(Conflict(Json.obj("error" -> "game is already finished")))
+            case Some(board) if seat < 0 || seat >= board.playerCount =>
+              Future.successful(BadRequest("invalid player index"))
+            case Some(board) =>
+              resolveBoardAccounts(board).flatMap { accounts =>
+                if (seat >= accounts.length) {
+                  Future.successful(BadRequest("seat is not occupied"))
+                } else {
+                  val ownerSeat = seatForPlayer(board, request.player)
+                  val creator = ownerSeat.contains(0)
+                  val seatOwner = ownerSeat.contains(seat)
+                  val isBot = Board.isAgentAccount(accounts(seat))
+                  if (!creator && !seatOwner) {
+                    Future.successful(Forbidden("only the seat owner or creator can control this seat"))
+                  } else if (isBot && !enabled) {
+                    Future.successful(BadRequest("AI seats cannot be disabled"))
+                  } else {
+                    val updated =
+                      if (enabled) (board.agentSeats :+ seat).distinct.sorted
+                      else board.agentSeats.filterNot(_ == seat)
+                    boards.setAgentSeats(id, updated).map { _ =>
+                      if (enabled) kickAgent(id)
+                      Ok(Json.obj("agentSeats" -> updated, "enabled" -> updated.contains(seat)))
+                    }
+                  }
+                }
+              }
+          }
+      }
+    }
+
+  def agentStep(id: String): Action[AnyContent] = Authenticated.async { implicit request =>
+    boards.currentBoard(id).flatMap {
+      case None => Future.successful(NotFound("board " + id + " doesn't exist"))
+      case Some(board) if !participates(board, request.player) =>
+        Future.successful(Forbidden("you are not a participant in board " + id))
+      case Some(_) =>
+        agentService.runDue(id).map { run =>
+          val snapshot = run.board.map { b =>
+            Json.obj(
+              "currentPlayer" -> b.currentPlayer,
+              "turnIndex" -> b.turnIndex,
+              "winnerId" -> b.winnerId,
+              "agentSeats" -> b.agentSeats)
+          }.getOrElse(Json.obj())
+          val base = Json.obj(
+            "played" -> run.played,
+            "turns" -> run.turns,
+            "message" -> run.message)
+          Ok(base ++ snapshot)
+        }
+    }
+  }
+
+  def assistTurn(id: String): Action[AnyContent] = Authenticated.async { implicit request =>
+    boards.currentBoard(id).flatMap {
+      case None => Future.successful(NotFound("board " + id + " doesn't exist"))
+      case Some(board) if board.hasWinner =>
+        Future.successful(Conflict(Json.obj("error" -> "game is already finished")))
+      case Some(board) if !participates(board, request.player) =>
+        Future.successful(Forbidden("you are not a participant in board " + id))
+      case Some(board) =>
+        seatForPlayer(board, request.player) match {
+          case Some(seat) if board.currentPlayer == seat && !board.isAgentSeat(seat) =>
+            agentService.runTurnForSeat(id, seat).map { outcome =>
+              kickAgent(id)
+              val snapshot = outcome.board.map { b =>
+                Json.obj(
+                  "currentPlayer" -> b.currentPlayer,
+                  "turnIndex" -> b.turnIndex,
+                  "winnerId" -> b.winnerId)
+              }.getOrElse(Json.obj())
+              Ok(Json.obj("played" -> outcome.played, "turns" -> outcome.turns) ++ snapshot)
+            }.recover {
+              case e: Throwable => InternalServerError(Json.obj("error" -> e.getMessage))
+            }
+          case Some(_) => Future.successful(Conflict(Json.obj("error" -> "it is not your turn")))
+          case None => Future.successful(Forbidden("you are not seated in board " + id))
         }
     }
   }

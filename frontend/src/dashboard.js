@@ -131,13 +131,17 @@ function playerChips(players, winnerId) {
   (players || []).forEach(player => {
     const classes = ['player-chip'];
     if (player.isYou) classes.push('is-you');
+    if (player.isAgent) classes.push('is-agent');
     if (winnerId !== null && winnerId !== undefined && player.seat === winnerId) {
       classes.push('is-winner');
     }
     const chip = el('li', classes.join(' '));
     chip.append(el('span', 'player-seat', player.seat + 1));
     const label = el('span', '', player.name);
-    if (player.isYou) label.textContent = `${player.name} (you)`;
+    const tags = [];
+    if (player.isAgent) tags.push('AI');
+    if (player.isYou) tags.push('you');
+    if (tags.length) label.textContent = `${player.name} (${tags.join(', ')})`;
     chip.append(label);
     list.append(chip);
   });
@@ -211,6 +215,12 @@ function gameCard(game, { history = false } = {}) {
 
   const actions = el('div', 'game-actions');
   actions.append(copyButton(game.gameId));
+  if (!history && game.yourSeat === 0 && game.status !== 'finished' && game.openSeats > 0) {
+    const addAi = el('button', 'button button-secondary button-small', 'Add AI');
+    addAi.type = 'button';
+    addAi.addEventListener('click', () => addAgent(game.gameId, addAi));
+    actions.append(addAi);
+  }
   if (game.yourSeat !== null && game.yourSeat !== undefined) {
     const link = el('a', `button button-small ${history ? 'button-ghost' : 'button-primary'}`,
       history ? 'View final board' : (game.status === 'open' ? 'Open game' : 'Resume game'));
@@ -296,6 +306,20 @@ function renderSearch(games, query) {
     return;
   }
   games.forEach(game => searchResults.append(searchCard(game)));
+}
+
+async function addAgent(gameId, button) {
+  if (button) setButtonLoading(button, true, 'Adding…');
+  showError('');
+  try {
+    await apiFetch(`/boards/${encodeURIComponent(gameId)}/agents`, { method: 'POST' });
+    showToast(`AI player added to ${gameId}.`);
+    await Promise.all([loadActive(), loadSearch(currentSearch)]);
+  } catch (error) {
+    if (handleAuthFailure(error)) return;
+    if (button) setButtonLoading(button, false, 'Add AI');
+    showToast(error.message || 'Could not add AI player.', true);
+  }
 }
 
 async function joinGame(gameId, button) {

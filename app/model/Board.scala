@@ -26,7 +26,8 @@ case class Board(gameId: String,
                  winnerId: Option[Int] = None,
                  createdAt: Option[Long] = None,
                  updatedAt: Option[Long] = None,
-                 playerAccounts: List[String] = Nil) {
+                 playerAccounts: List[String] = Nil,
+                 agentSeats: List[Int] = Nil) {
 
   private lazy val bananaSpaceSet: Set[(Int, Int)] =
     LayerGenerator.bananaCardSpaces(layers)
@@ -47,9 +48,17 @@ case class Board(gameId: String,
 
   /** Resolved accounts with a display-safe fallback for unknown legacy seats. */
   def accountIds(tokenNames: Map[String, String] = Map.empty): List[String] =
-    resolvedAccounts(tokenNames).map(name => if (name.nonEmpty) name else "Unknown player")
+    resolvedAccounts(tokenNames).map { name =>
+      if (name.isEmpty) "Unknown player"
+      else if (Board.isAgentAccount(name)) Board.AgentDisplayName
+      else name
+    }
 
   def joinedPlayerCount: Int = resolvedAccounts().length
+
+  def isAgentSeat(seat: Int): Boolean = agentSeats.contains(seat)
+
+  def agentSeatList: List[Int] = agentSeats.distinct.sorted
 
   def isBananaCardSpace(layer: Int, place: Int): Boolean =
     bananaSpaceSet.contains((layer, place))
@@ -1000,6 +1009,13 @@ case class Board(gameId: String,
     layer.updated(placeIndex, newPlace)
   }
 
+}
+
+object Board {
+  val AgentAccountPrefix = "__agent__:"
+  val AgentDisplayName = "Banana Bot"
+
+  def isAgentAccount(name: String): Boolean = name.startsWith(AgentAccountPrefix)
 }
 
 object MonkeyStartGenerator {

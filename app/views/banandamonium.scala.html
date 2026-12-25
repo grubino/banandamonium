@@ -31,6 +31,11 @@
   </head>
   <body>
     <div id="turn-status"></div>
+    <div id="agent-panel" class="agent-panel" hidden aria-live="polite">
+      <span id="agent-status"></span>
+      <button id="agent-toggle-button" class="agent-panel-button" type="button"></button>
+      <button id="agent-assist-button" class="agent-panel-button primary" type="button">Play this turn for me</button>
+    </div>
     <div id="winner-overlay" class="winner-overlay" hidden aria-live="assertive">
       <div class="winner-card">
         <div class="winner-crown" aria-hidden="true">👑</div>

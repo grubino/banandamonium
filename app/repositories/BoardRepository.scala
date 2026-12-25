@@ -42,6 +42,9 @@ trait BoardRepository {
   /** Replace the seat-ordered account mapping on every stored state of a game. */
   def setPlayerAccounts(gameId: String, accounts: List[String]): Future[Unit]
 
+  /** Replace the agent-controlled seats on every stored state of a game. */
+  def setAgentSeats(gameId: String, seats: List[Int]): Future[Unit]
+
   def currentRolls(gameId: String): Future[Option[DiceRolls]]
 
   def insertRolls(rolls: DiceRolls): Future[Unit]
@@ -123,6 +126,12 @@ class MongoBoardRepository @Inject() (mongo: MongoSupport)(implicit ec: Executio
     boards.updateMany(
       equal("gameId", gameId),
       combine(set("playerAccounts", accounts), set("updatedAt", System.currentTimeMillis()))
+    ).toFuture().map(_ => ())
+
+  override def setAgentSeats(gameId: String, seats: List[Int]): Future[Unit] =
+    boards.updateMany(
+      equal("gameId", gameId),
+      combine(set("agentSeats", seats), set("updatedAt", System.currentTimeMillis()))
     ).toFuture().map(_ => ())
 
   override def currentRolls(gameId: String): Future[Option[DiceRolls]] =

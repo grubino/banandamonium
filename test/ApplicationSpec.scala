@@ -1,3 +1,4 @@
+import agent.AgentService
 import auth.TokenAction
 import controllers.Banandamonium
 import model._
@@ -19,7 +20,9 @@ class ApplicationSpec extends PlaySpecification {
     val players = new InMemoryPlayerRepository
     val boards = new InMemoryBoardRepository
     val tokenAction = new TokenAction(players)
-    val controller = new Banandamonium(Helpers.stubControllerComponents(), players, boards, tokenAction, Environment.simple())
+    val agentService = new AgentService(boards)
+    val controller = new Banandamonium(Helpers.stubControllerComponents(), players, boards, tokenAction,
+      agentService, Environment.simple())
   }
 
   private def awaitResult[T](future: Future[T]): T = Await.result(future, 5.seconds)

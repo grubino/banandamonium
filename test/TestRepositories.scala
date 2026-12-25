@@ -110,6 +110,14 @@ class InMemoryBoardRepository extends BoardRepository {
       }
     }
 
+  override def setAgentSeats(gameId: String, seats: List[Int]): Future[Unit] =
+    Future.successful {
+      val now = Some(System.currentTimeMillis())
+      for (i <- boardStates.indices if boardStates(i).gameId == gameId) {
+        boardStates(i) = boardStates(i).copy(agentSeats = seats, updatedAt = now)
+      }
+    }
+
   override def currentRolls(gameId: String): Future[Option[DiceRolls]] =
     Future.successful(rollStates.filter(_.gameId == gameId).sortBy(_.turnIndex).lastOption)
 

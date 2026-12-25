@@ -129,6 +129,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       this.cardTargeting = null;
       this.turnNotice = '';
       this.claimingStuck = false;
+      this.agentBusy = false;
     },
 
     async render() {
@@ -148,6 +149,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       this.scene.onPieceTap = view => this._onMonkeyPointerDown(view);
       this.scene.onUpdate = dtMs => this.tweens.update(dtMs);
       this._setupRollButton();
+      this._setupAgentControls();
       this._createInitialSprites();
       this._updateControls();
       this._updateHint();
@@ -173,6 +175,102 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       this.rollButton.text('Roll Dice');
       this.rollButton.off('click').on('click', event => this.rollDice(event));
       this.rollButton.hide();
+    },
+
+    _setupAgentControls() {
+      this.agentPanel = $('#agent-panel');
+      this.agentStatus = $('#agent-status');
+      this.agentToggleButton = $('#agent-toggle-button');
+      this.agentAssistButton = $('#agent-assist-button');
+      this.agentToggleButton.off('click').on('click', () => this._toggleAgentSeat());
+      this.agentAssistButton.off('click').on('click', () => this._assistTurn());
+    },
+
+    _agentSeats() {
+      if (!this.model) return [];
+      return (this.model.get('agentSeats') || []).map(Number);
+    },
+
+    _isAgentControlled(seat) {
+      return this._agentSeats().includes(Number(seat));
+    },
+
+    _isMySeatAgent() {
+      return this._isAgentControlled(playerId);
+    },
+
+    _updateAgentControls() {
+      if (!this.agentPanel || !this.agentPanel.length || !this.model) return;
+      if (this._winnerId() !== null) {
+        this.agentPanel.prop('hidden', true);
+        return;
+      }
+      const currentPlayer = Number(this.model.get('currentPlayer'));
+      const myAgent = this._isMySeatAgent();
+      const otherAgentTurn = !myAgent && this._isAgentControlled(currentPlayer);
+      this.agentPanel.prop('hidden', false);
+      let status = 'A* agent ready';
+      if (myAgent) {
+        status = currentPlayer === playerId
+          ? 'Banana Bot is playing your turn…'
+          : 'Banana Bot is playing your seat.';
+      } else if (otherAgentTurn) {
+        status = `Banana Bot is thinking for Player ${currentPlayer + 1}…`;
+      }
+      this.agentStatus.text(status);
+      this.agentToggleButton.text(myAgent ? 'Take back control' : 'Let AI play my seat');
+      this.agentToggleButton.prop('disabled', this.agentBusy);
+      const canAssist = !myAgent && !otherAgentTurn && currentPlayer === playerId &&
+        !this.moveInProgress && !this.rolling && !this.playingCard && !this._isGameOver();
+      this.agentAssistButton.toggle(canAssist);
+      this.agentAssistButton.prop('disabled', this.agentBusy || !canAssist);
+    },
+
+    async _toggleAgentSeat() {
+      if (this.agentBusy || !this.model || this._isGameOver()) return;
+      const enabled = !this._isMySeatAgent();
+      this.agentBusy = true;
+      this._updateAgentControls();
+      try {
+        const response = await authorizedFetch(
+          `/boards/${encodeURIComponent(gameId)}/agents/${playerId}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled })
+          });
+        if (!response.ok) {
+          throw new Error(`${response.status} ${await response.text()}`);
+        }
+        this.turnNotice = '';
+        await this._fetchCollection();
+      } catch (error) {
+        alert('could not update AI seat: ' + error.message);
+      } finally {
+        this.agentBusy = false;
+        this._updateControls();
+      }
+    },
+
+    async _assistTurn() {
+      if (this.agentBusy || !this.model || this._isGameOver() ||
+        this.model.get('currentPlayer') !== playerId || this._isMySeatAgent()) return;
+      this.agentBusy = true;
+      this._updateControls();
+      this._setHint('Banana Bot is playing your turn…');
+      try {
+        const response = await authorizedFetch(
+          `/boards/${encodeURIComponent(gameId)}/agent/assist`, { method: 'POST' });
+        if (!response.ok) {
+          throw new Error(`${response.status} ${await response.text()}`);
+        }
+        await this._fetchCollection();
+      } catch (error) {
+        alert('could not play your turn: ' + error.message);
+      } finally {
+        this.agentBusy = false;
+        this._updateControls();
+        this._updateHint();
+      }
     },
 
     _createInitialSprites() {
@@ -290,6 +388,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     _canPlayCards() {
       return Boolean(this.model) &&
         !this._isGameOver() &&
+        !this._isMySeatAgent() &&
         this.model.get('currentPlayer') === playerId &&
         !this.moveInProgress &&
         !this.rolling &&
@@ -300,6 +399,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     _canSelect() {
       return Boolean(this.turnOptions) &&
         !this._isGameOver() &&
+        !this._isMySeatAgent() &&
         !this.moveInProgress &&
         !this.rolling &&
         !this.cardTargeting &&
@@ -524,7 +624,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     },
 
     async _endTurn() {
-      if (this.moveInProgress || this._isGameOver() || !this._isAwaitingEndTurn() ||
+      if (this.moveInProgress || this._isGameOver() || this._isMySeatAgent() || !this._isAwaitingEndTurn() ||
         this.model.get('currentPlayer') !== playerId) return;
       this.moveInProgress = true;
       this.turnNotice = '';
@@ -845,7 +945,8 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       this._updateTurnUI();
       this._renderHand();
       this._renderOpponentHands();
-      if (this._isGameOver() || this.moveInProgress) return;
+      this._updateAgentControls();
+      if (this._isGameOver() || this.moveInProgress || this._isMySeatAgent()) return;
       if (this.cardTargeting) {
         const ready = this._cardTargetsReady();
         const confirm = $('<button id="confirm-card-button" class="action-button primary-button" type="button"></button>')
@@ -901,21 +1002,27 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
         return;
       }
       if (status.length) status.removeClass('winner');
+      const currentPlayer = Number(this.model.get('currentPlayer'));
+      const myAgent = this._isMySeatAgent();
+      const currentAgent = this._isAgentControlled(currentPlayer);
       const turnIndex = this.model.get('turnIndex');
       const hasRoll = Boolean(this.roll && this.roll.turnIndex === turnIndex);
       const awaiting = this._isAwaitingEndTurn();
-      const visible = isTurn && !hasRoll && !this.moveInProgress && !this.pending &&
-        !this.cardTargeting && !awaiting && !this.playingCard;
+      const visible = isTurn && !myAgent && !currentAgent && !hasRoll && !this.moveInProgress &&
+        !this.pending && !this.cardTargeting && !awaiting && !this.playingCard && !this.agentBusy;
       this.rollButton
         .toggle(visible)
         .prop('disabled', this.rolling)
         .text(this.rolling ? 'Rolling…' : 'Roll Dice');
       if (status.length) {
-        const statusText = isTurn
-          ? (awaiting ? 'Your turn — finish up' : 'Your turn')
-          : `Waiting for Player ${this.model.get('currentPlayer') + 1}`;
+        let statusText;
+        if (myAgent && isTurn) statusText = 'Banana Bot is playing your turn…';
+        else if (myAgent) statusText = 'Banana Bot is playing your seat';
+        else if (currentAgent) statusText = `Banana Bot is thinking for Player ${currentPlayer + 1}…`;
+        else if (isTurn) statusText = awaiting ? 'Your turn — finish up' : 'Your turn';
+        else statusText = `Waiting for Player ${currentPlayer + 1}`;
         status.text(statusText);
-        status.toggleClass('your-turn', isTurn);
+        status.toggleClass('your-turn', isTurn && !myAgent && !currentAgent);
       }
       this._renderWinner();
     },
@@ -926,6 +1033,16 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
         this._setHint(winner === playerId
           ? 'You filled the summit — victory!'
           : `Player ${winner + 1} filled the summit and won.`);
+        return;
+      }
+      if (this._isMySeatAgent()) {
+        this._setHint(this.model.get('currentPlayer') === playerId
+          ? 'Banana Bot is playing your turn…'
+          : 'Banana Bot is playing your seat. Take back control to play manually.');
+        return;
+      }
+      if (this._isAgentControlled(this.model.get('currentPlayer'))) {
+        this._setHint(`Banana Bot is thinking for Player ${Number(this.model.get('currentPlayer')) + 1}…`);
         return;
       }
       if (this.cardTargeting) {
@@ -1119,7 +1236,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     },
 
     async _restoreRolls() {
-      if (this.restoringRolls || this._isGameOver() || this.roll || this.moveInProgress ||
+      if (this.restoringRolls || this._isGameOver() || this._isMySeatAgent() || this.roll || this.moveInProgress ||
         this.pending || this._isAwaitingEndTurn() ||
         this.model.get('currentPlayer') !== playerId) return;
       this.restoringRolls = true;
@@ -1141,7 +1258,7 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
 
     async rollDice(event) {
       event.preventDefault();
-      if (this.rolling || this._isGameOver() || this.moveInProgress || this.pending ||
+      if (this.rolling || this._isGameOver() || this._isMySeatAgent() || this.moveInProgress || this.pending ||
         this.cardTargeting || this._isAwaitingEndTurn()) return;
       if (this.model.get('currentPlayer') !== playerId) return;
       if (this.roll && this.roll.turnIndex === this.model.get('turnIndex')) return;
@@ -1253,6 +1370,12 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
     },
 
     _onNewBoardState(newBoard) {
+      const incomingIndex = Number(newBoard.get('stateIndex'));
+      const currentIndex = this.model ? Number(this.model.get('stateIndex')) : -1;
+      // A single poll can return several new states (for example while an
+      // agent resolves multiple actions). Never let an older state overwrite
+      // a newer one that was applied earlier in the same batch.
+      if (!Number.isNaN(incomingIndex) && incomingIndex <= currentIndex) return;
       if (this.moveInProgress) {
         this.deferredBoard = newBoard;
         return;
@@ -1586,11 +1709,12 @@ export function createBoardView({ gameId, playerId, settings, modelUrls }) {
       if (turnChanged || (this.roll && this.roll.turnIndex !== turnIndex)) {
         this._clearMoveUI();
       }
-      if (!gameOver && newBoard.get('currentPlayer') === playerId && !awaiting &&
+      const myAgent = this._isMySeatAgent();
+      if (!gameOver && !myAgent && newBoard.get('currentPlayer') === playerId && !awaiting &&
         (!this.roll || this.roll.turnIndex !== turnIndex)) {
         this._restoreRolls();
       }
-      if (!gameOver && this.roll && this.roll.turnIndex === turnIndex &&
+      if (!gameOver && !myAgent && this.roll && this.roll.turnIndex === turnIndex &&
         newBoard.get('currentPlayer') === playerId && !awaiting) {
         // A card played after rolling may have moved pieces; recompute legal
         // destinations for the still-valid roll.

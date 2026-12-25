@@ -493,6 +493,11 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .auth-switch a { font-weight: 800; text-decoration: none; }
 .auth-switch a:hover { text-decoration: underline; }
 
+.player-chip.is-agent {
+    border-color: rgba(255, 212, 71, 0.55);
+    background: rgba(255, 212, 71, 0.12);
+}
+
 .forbidden-wrap {
     display: grid;
     place-items: center;

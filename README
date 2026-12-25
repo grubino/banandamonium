@@ -225,6 +225,10 @@ is defined in `app/model/BananaDeck.scala`.
 | GET    | /boards                  | yes  | All stored board states the caller participates in (legacy) |
 | GET    | /newBoard/:id            | yes  | Create a board (playerCount, diceCount, maxStack query params); 409 if the ID exists |
 | POST   | /boards/:id/join         | yes  | Join a board -> `{playerId}` (seat index); assigns account name to seat; idempotent; rejects finished games |
+| POST   | /boards/:id/agents       | yes  | Creator adds an AI seat -> `{playerId, isAgent}`; placeholder bot account is not login-capable |
+| POST   | /boards/:id/agents/:seat | yes  | Seat owner or creator enables/disables agent takeover `{enabled}`; bot-owned seats cannot be disabled |
+| POST   | /boards/:id/agent/step   | yes  | Participant triggers due agent turns (serialized, idempotent) |
+| POST   | /boards/:id/agent/assist | yes  | Seated player asks the A* agent to finish their current turn once |
 | GET    | /boards/:id              | yes  | All stored board states for a game; participants only |
 | GET    | /boards/:id/:turnIndex   | yes  | One board state; participants only       |
 | GET    | /roll/:id/:playerId      | yes  | Roll dice for the current player; must own that seat |
@@ -272,6 +276,39 @@ timestamps still work and show no timestamp. Board states include a transient
 `pieceMotions` list (`swap`, `slideUp`, `slideDown`) so the client can animate
 direct card transitions instead of walking pieces around the spiral.
 
+### A* player agent
+
+The server-side agent lives in `app/agent/`:
+
+- `PlayerAgent` rolls first, then runs a bounded A* search over legal turn
+  actions: card plays (with legal target enumeration), full/partial dice moves,
+  double-1s Advance All, stuck claims, and End Turn.
+- `BoardEvaluator` scores board states from the acting player's perspective:
+  own route-to-summit progress and leading/stacked monkeys; suppression of
+  opponents' progress, summit control and near-summit threats; explicit
+  stomp/suppression displacement measured from the turn-start board; banana
+  card hand values (movement, extra-roll, peel/swap control), opponent card
+  economy and extra-roll turn retention.
+- Search is bounded by expansion, depth and time budgets; it uses transposition
+  deduplication, deterministic tie-breaking, target-combination caps and a
+  safe fallback plan so an agent turn cannot deadlock a game.
+- Dice are rolled by the agent before planning; extra-roll cards are valued
+  heuristically and the runner rolls/replans for the extra turn.
+
+Agent seats are stored in `Board.agentSeats` (legacy boards default to none).
+Creators can add a bot to an open seat from the dashboard; a seat owner can
+hand over or take back their own seat from the game page, or use a one-shot
+"Play this turn for me" assist. When a seat is agent-controlled, human state
+actions for that seat are rejected with `409 Conflict` until it is taken back.
+Game polling (`GET /boards/:id`) and controller actions kick due agent turns;
+the explicit `/agent/step` endpoint makes the same idempotent call for recovery
+and tests. The browser game page shows AI turn status, an AI badge in dashboard
+player lists, an Add AI action for the creator, and takeover/assist controls.
+
+Planning is turn-scoped rather than a full multi-turn expectimax: this keeps
+branching manageable while capturing advancement, suppression, stomping and
+banana-card value in the heuristic.
+
 ## Tests
 
     sbt test
@@ -279,8 +316,10 @@ direct card transitions instead of walking pieces around the spiral.
 
 `BoardSpec` covers the game rules (including legal turn-option enumeration);
 `WinConditionSpec` covers filling and locking the summit for victory;
-`GameSummarySpec` covers dashboard status, account/legacy seat resolution and
-old-board winner fallback;
+`PlayerAgentSpec` and `AgentIntegrationSpec` cover A* advancement, stomping,
+banana-card/target handling, stuck claims, agent API authorization, auto-play,
+takeover and assist flows; `GameSummarySpec` covers dashboard status,
+account/legacy seat resolution and old-board winner fallback;
 `BananaCardSpec` covers banana-space placement, award rules (stacks, stomps,
 swaps, slides, parked pieces), the 7-card hand limit, deck/discard cycling, card
 target validation, and MonkeyTalk regressions; `ApplicationSpec` exercises the

@@ -16,6 +16,10 @@ GET     /games/history              controllers.Banandamonium.gameHistory
 GET     /games/search               controllers.Banandamonium.searchGames(q: String ?= "")
 GET     /boards                     controllers.Banandamonium.getTokenBoards
 POST    /boards/:id/join            controllers.Banandamonium.joinBoard(id: String)
+POST    /boards/:id/agents          controllers.Banandamonium.addAgentSeat(id: String)
+POST    /boards/:id/agents/:seat    controllers.Banandamonium.toggleAgentSeat(id: String, seat: Int)
+POST    /boards/:id/agent/step      controllers.Banandamonium.agentStep(id: String)
+POST    /boards/:id/agent/assist    controllers.Banandamonium.assistTurn(id: String)
 POST    /users                      controllers.Banandamonium.createUser
 POST    /users/login                controllers.Banandamonium.authenticate
 POST    /move/:id/:playerId         controllers.Banandamonium.move(id: String, playerId: Int)

@@ -1,7 +1,7 @@
 package model
 
 /** One occupied seat in a dashboard game summary. */
-case class GamePlayer(seat: Int, name: String, isYou: Boolean)
+case class GamePlayer(seat: Int, name: String, isYou: Boolean, isAgent: Boolean = false)
 
 /**
   * Safe, token-free view of the latest state of a game for the dashboard.
@@ -42,7 +42,7 @@ object GameSummary {
       else if (open) Open
       else InProgress
     val players = accounts.zipWithIndex.map { case (account, seat) =>
-      GamePlayer(seat, account, callerAccounts.contains(account))
+      GamePlayer(seat, account, callerAccounts.contains(account), board.isAgentSeat(seat))
     }
     val yourSeat = players.find(_.isYou).map(_.seat)
     val currentName = players.find(_.seat == board.currentPlayer).map(_.name)
@@ -55,7 +55,8 @@ object GameSummary {
       openSeats = math.max(0, board.playerCount - joined),
       players = players,
       yourSeat = yourSeat,
-      yourTurn = !finished && !open && yourSeat.contains(board.currentPlayer),
+      yourTurn = !finished && !open && yourSeat.contains(board.currentPlayer) &&
+        !board.isAgentSeat(board.currentPlayer),
       currentPlayer = board.currentPlayer,
       currentPlayerName = currentName,
       winnerId = winner,
